@@ -109,6 +109,16 @@ async function runTests() {
   const scArgs = getPlatformExtractorArgs('soundcloud', 'audio');
   assert(scArgs.includes('-x') && scArgs.includes('mp3'), 'SoundCloud extractor forces MP3 audio');
 
+  // 12. URL validation at the API trust boundary (yt-dlp option injection + SSRF)
+  console.log('12. Testing URL validation guards...');
+  assert(isValidMediaUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), 'Public URL is valid');
+  assert(isValidMediaUrl('youtu.be/dQw4w9WgXcQ'), 'Schemeless platform URL is valid');
+  assert(!isValidMediaUrl('--exec=calc'), 'yt-dlp option injection rejected');
+  assert(!isValidMediaUrl('http://localhost:3000/api/health'), 'localhost rejected');
+  assert(!isValidMediaUrl('http://169.254.169.254/latest/meta-data/'), 'Cloud metadata IP rejected');
+  assert(!isValidMediaUrl('http://192.168.1.1/video.mp4'), 'Private LAN IP rejected');
+  assert(!isValidMediaUrl('http://[::1]/clip.mp4'), 'IPv6 loopback rejected');
+
   console.log('\n✅ ALL Platform Registry & TeraBox Unit Tests Passed Successfully!\n');
 }
 

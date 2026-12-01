@@ -1,5 +1,4 @@
 import { fetchMediaInfo } from '../server/executor';
-import { detectPlatform } from '../platform-registry';
 
 async function testLiveExtraction() {
   console.log('🧪 Testing Live Multi-Platform Extraction via /api/media-info executor...\n');
