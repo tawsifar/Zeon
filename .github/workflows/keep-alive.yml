@@ -1,0 +1,33 @@
+name: Keep Alive
+
+# External watchdog for the Render free tier, which sleeps after ~15 min without traffic.
+# The server also pings itself (src/instrumentation.ts); this job wakes it if it ever does sleep.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-alive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # Override with a repository variable named APP_URL if the deployment moves.
+      APP_URL: ${{ vars.APP_URL || 'https://zeon-1-n3i2.onrender.com' }}
+    steps:
+      - name: Ping health endpoint (retries cover cold starts)
+        run: |
+          for attempt in 1 2 3 4 5; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 90 "$APP_URL/api/health" || true)
+            echo "Attempt $attempt: HTTP $code"
+            if [ "$code" = "200" ]; then exit 0; fi
+            sleep 20
+          done
+          echo "::error::$APP_URL/api/health did not return 200"
+          exit 1
