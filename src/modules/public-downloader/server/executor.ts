@@ -3,15 +3,18 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import crypto from 'crypto';
-import { DownloadMode, MediaProbeResult, MediaInfoResult, TrimTimeRange } from '../types';
+import { DownloadMode, MediaInfoResult, TrimTimeRange } from '../types';
 import { detectPlatform, getPlatformExtractorArgs } from '../platform-registry';
-import { resolveTeraBox, getTeraBoxFallback } from '../terabox-adapter';
+import { resolveTeraBox } from '../terabox-adapter';
 import { isPrivacyOrLoginError } from '../privacy-detector';
 import { formatSecondsForFilename } from '../time';
 
+const PRIVATE_MESSAGE =
+  'This video is private or inside a restricted group and cannot be downloaded directly by the server.';
+
 /**
  * Resolves the absolute path to yt-dlp executable.
- * Prioritizes project ./bin/, then WinGet packages, then PATH.
+ * Prioritizes YT_DLP_PATH, then project ./bin/, then WinGet packages, then PATH.
  */
 export function getYtDlpPath(): string {
   if (process.env.YT_DLP_PATH && fs.existsSync(process.env.YT_DLP_PATH)) {
@@ -27,8 +30,7 @@ export function getYtDlpPath(): string {
   if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
     const wingetBase = path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Packages');
     if (fs.existsSync(wingetBase)) {
-      const entries = fs.readdirSync(wingetBase);
-      for (const entry of entries) {
+      for (const entry of fs.readdirSync(wingetBase)) {
         if (entry.startsWith('yt-dlp.yt-dlp')) {
           const candidate = path.join(wingetBase, entry, 'yt-dlp.exe');
           if (fs.existsSync(candidate)) return candidate;
@@ -56,19 +58,12 @@ export function getFfmpegDir(): string | undefined {
   if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
     const wingetBase = path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Packages');
     if (fs.existsSync(wingetBase)) {
-      const entries = fs.readdirSync(wingetBase);
-      for (const entry of entries) {
-        if (entry.startsWith('yt-dlp.FFmpeg')) {
-          const binSub = path.join(wingetBase, entry);
-          if (fs.existsSync(binSub)) {
-            const subEntries = fs.readdirSync(binSub);
-            for (const sub of subEntries) {
-              const testPath = path.join(binSub, sub, 'bin');
-              if (fs.existsSync(path.join(testPath, 'ffmpeg.exe'))) {
-                return testPath;
-              }
-            }
-          }
+      for (const entry of fs.readdirSync(wingetBase)) {
+        if (!entry.startsWith('yt-dlp.FFmpeg')) continue;
+        const binSub = path.join(wingetBase, entry);
+        for (const sub of fs.readdirSync(binSub)) {
+          const testPath = path.join(binSub, sub, 'bin');
+          if (fs.existsSync(path.join(testPath, 'ffmpeg.exe'))) return testPath;
         }
       }
     }
@@ -83,27 +78,19 @@ export function getFfmpegDir(): string | undefined {
  */
 export function killProcessTree(proc: ChildProcess) {
   if (!proc || !proc.pid) return;
-  if (process.platform === 'win32') {
-    try {
+  try {
+    if (process.platform === 'win32') {
       spawn('taskkill', ['/pid', proc.pid.toString(), '/T', '/F'], { windowsHide: true });
-    } catch {
-      try {
-        proc.kill('SIGKILL');
-      } catch {
-        // Ignore
-      }
-    }
-  } else {
-    try {
+    } else {
       proc.kill('SIGKILL');
-    } catch {
-      // Ignore
     }
+  } catch {
+    // Process already exited
   }
 }
 
 /**
- * Common base arguments for yt-dlp including player_client bypass and JS runtimes.
+ * Common base arguments for yt-dlp including player_client selection and JS runtime.
  */
 export function getBaseYtDlpArgs(): string[] {
   const args = [
@@ -118,9 +105,16 @@ export function getBaseYtDlpArgs(): string[] {
     args.push('--ffmpeg-location', ffmpegDir);
   }
 
+  // Local dev ships deno in ./bin; in Docker deno is on PATH and yt-dlp finds it automatically.
   const localDeno = path.join(process.cwd(), 'bin', process.platform === 'win32' ? 'deno.exe' : 'deno');
   if (fs.existsSync(localDeno)) {
     args.push('--js-runtimes', `deno:${localDeno}`);
+  }
+
+  // Datacenter IPs often hit YouTube's "confirm you're not a bot" wall; a cookies file is the documented fix.
+  const cookiesFile = process.env.YT_DLP_COOKIES_FILE;
+  if (cookiesFile && fs.existsSync(cookiesFile)) {
+    args.push('--cookies', cookiesFile);
   }
 
   return args;
@@ -141,11 +135,20 @@ export function formatDuration(seconds?: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+function toSafeTitle(title: unknown): string {
+  const clean = String(title || '')
+    .replace(/[/\\?%*:|"<>\r\n]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return clean || 'zeon_media';
+}
+
 /**
- * Fast, lightweight metadata extraction using yt-dlp --dump-single-json --no-playlist --skip-download
- * with strict timeout. Used by the /api/media-info endpoint for trimming validation.
+ * Metadata extraction using yt-dlp --dump-single-json --skip-download with a hard timeout.
+ * Used by /api/media-info for the preview card and trim validation.
  */
-export async function fetchMediaInfo(url: string, timeoutMs = 12000): Promise<MediaInfoResult> {
+export async function fetchMediaInfo(url: string, timeoutMs = 30000): Promise<MediaInfoResult> {
   const detected = detectPlatform(url);
 
   // Isolated TeraBox handler
@@ -153,32 +156,35 @@ export async function fetchMediaInfo(url: string, timeoutMs = 12000): Promise<Me
     return resolveTeraBox(url);
   }
 
-  const ytDlp = getYtDlpPath();
-  const platformArgs = getPlatformExtractorArgs(detected.platform, 'video');
-
   const args = [
     '--dump-single-json',
     '--skip-download',
     ...getBaseYtDlpArgs(),
-    ...platformArgs,
+    ...getPlatformExtractorArgs(detected.platform, 'video'),
+    '--',
     url,
   ];
 
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
-    let timedOut = false;
+    let settled = false;
+    const finish = (result: MediaInfoResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
 
-    const proc = spawn(/*turbopackIgnore: true*/ ytDlp, args, { windowsHide: true });
+    const proc = spawn(/*turbopackIgnore: true*/ getYtDlpPath(), args, { windowsHide: true });
 
     const timer = setTimeout(() => {
-      timedOut = true;
       killProcessTree(proc);
-      resolve({
+      finish({
         success: false,
         title: 'Unknown Media',
         platform: detected.displayName,
-        error: 'Metadata extraction timed out. You can manually enter clip timestamps.',
+        error: 'Metadata extraction timed out. You can still download or enter clip timestamps manually.',
       });
     }, timeoutMs);
 
@@ -191,25 +197,22 @@ export async function fetchMediaInfo(url: string, timeoutMs = 12000): Promise<Me
     });
 
     proc.on('close', (code) => {
-      clearTimeout(timer);
-      if (timedOut) return;
-
       if (code !== 0 || !stdout.trim()) {
         const errorText = stderr.trim();
         if (isPrivacyOrLoginError(errorText, detected.displayName)) {
-          resolve({
+          finish({
             success: false,
             status: 'PRIVATE-RESTRICTED',
             isPrivateRestricted: true,
             title: 'Private / Restricted Media',
             platform: detected.displayName,
-            message: 'This video is private or inside a restricted group and cannot be downloaded directly by the server.',
+            message: PRIVATE_MESSAGE,
             error: 'Private video detected',
           });
           return;
         }
 
-        resolve({
+        finish({
           success: false,
           title: 'Unknown Media',
           platform: detected.displayName,
@@ -226,16 +229,17 @@ export async function fetchMediaInfo(url: string, timeoutMs = 12000): Promise<Me
           thumbnail = data.thumbnails[data.thumbnails.length - 1]?.url;
         }
 
-        resolve({
+        finish({
           success: true,
           title: data.title || 'Untitled Media',
           duration,
           durationFormatted: formatDuration(duration),
           thumbnail,
+          uploader: data.uploader || data.channel || data.creator || undefined,
           platform: detected.displayName || data.extractor_key || data.extractor || 'Unknown',
         });
       } catch (err: unknown) {
-        resolve({
+        finish({
           success: false,
           title: 'Unknown Media',
           platform: detected.displayName,
@@ -245,108 +249,10 @@ export async function fetchMediaInfo(url: string, timeoutMs = 12000): Promise<Me
     });
 
     proc.on('error', (err) => {
-      clearTimeout(timer);
-      if (timedOut) return;
-      resolve({
+      finish({
         success: false,
         title: 'Unknown Media',
         platform: detected.displayName,
-        error: `Could not launch media extractor engine: ${err.message}`,
-      });
-    });
-  });
-}
-
-/**
- * Probes media information (title, thumbnail, duration, uploader) using yt-dlp --dump-json.
- */
-export async function probeMedia(url: string): Promise<MediaProbeResult> {
-  const detected = detectPlatform(url);
-
-  // Isolated TeraBox handler
-  if (detected.platform === 'terabox') {
-    const fallback = getTeraBoxFallback(url);
-    return {
-      success: true,
-      title: `TeraBox Cloud Share (${fallback.surl})`,
-      platform: 'terabox',
-      duration: 0,
-      durationFormatted: 'Cloud File',
-      uploader: 'TeraBox User',
-      teraBoxFallback: fallback,
-    };
-  }
-
-  const ytDlp = getYtDlpPath();
-  const platformArgs = getPlatformExtractorArgs(detected.platform, 'video');
-
-  const args = [
-    '--dump-json',
-    ...getBaseYtDlpArgs(),
-    ...platformArgs,
-    url,
-  ];
-
-  return new Promise((resolve) => {
-    let stdout = '';
-    let stderr = '';
-
-    const proc = spawn(/*turbopackIgnore: true*/ ytDlp, args, { windowsHide: true });
-
-    proc.stdout.on('data', (chunk) => {
-      stdout += chunk.toString();
-    });
-
-    proc.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
-    });
-
-    proc.on('close', (code) => {
-      if (code !== 0 || !stdout.trim()) {
-        const errorText = stderr.trim();
-        if (isPrivacyOrLoginError(errorText, detected.platform)) {
-          resolve({
-            success: false,
-            status: 'PRIVATE-RESTRICTED',
-            isPrivateRestricted: true,
-            platform: detected.platform,
-            message: 'This video is private or inside a restricted group and cannot be downloaded directly by the server.',
-            error: 'Private video detected',
-          });
-          return;
-        }
-
-        resolve({
-          success: false,
-          error: errorText || 'Failed to extract media information from this URL.',
-        });
-        return;
-      }
-
-      try {
-        const data = JSON.parse(stdout);
-        const duration = typeof data.duration === 'number' ? data.duration : undefined;
-
-        resolve({
-          success: true,
-          title: data.title || 'Untitled Media',
-          thumbnail: data.thumbnail,
-          duration,
-          durationFormatted: formatDuration(duration),
-          uploader: data.uploader || data.channel || data.creator || 'Unknown Creator',
-          platform: detected.platform,
-        });
-      } catch (err: unknown) {
-        resolve({
-          success: false,
-          error: `Error parsing media response: ${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-    });
-
-    proc.on('error', (err) => {
-      resolve({
-        success: false,
         error: `Could not launch media extractor engine: ${err.message}`,
       });
     });
@@ -361,16 +267,20 @@ export interface StagedDownloadResult {
   cleanup: () => void;
 }
 
+const DOWNLOAD_DIR = path.join(os.tmpdir(), 'zeon-media-downloads');
+
 /**
- * Branch 1 - Full Media Download (Default):
- * Downloads and packages media into a universally playable format on disk:
- * - For Video: Prioritizes H.264 video + AAC audio in standard MP4 container with faststart.
- * - For Audio: Converts cleanly to MP3 with ID3 metadata.
- * Preserves 100% of existing behavior and flags when clipping is not requested.
+ * Downloads media to an ephemeral file in a single yt-dlp run (title + final path are printed
+ * after post-processing, so no separate probe call is needed).
+ * - Video: prefers H.264 + AAC in MP4 with faststart.
+ * - Audio: true MP3 extraction.
+ * - With `trim`: --download-sections + --force-keyframes-at-cuts fetch only the requested slice.
+ * Partial files are always removed on failure or abort.
  */
-export async function stageMediaDownload(
+async function stageDownload(
   url: string,
   mode: DownloadMode,
+  trim: TrimTimeRange | null,
   options?: { signal?: AbortSignal }
 ): Promise<StagedDownloadResult> {
   if (options?.signal?.aborted) {
@@ -382,172 +292,132 @@ export async function stageMediaDownload(
     throw new Error('TeraBox links require direct browser session tokens. Please use the Direct Web Player card.');
   }
 
-  const ytDlp = getYtDlpPath();
-
-  // Create temporary directory for Zeon downloads
-  const tmpDir = path.join(os.tmpdir(), 'zeon-media-downloads');
-  if (!fs.existsSync(tmpDir)) {
-    fs.mkdirSync(tmpDir, { recursive: true });
-  }
-
+  fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
   const jobId = crypto.randomUUID();
-  const outputTemplate = path.join(tmpDir, `${jobId}.%(ext)s`);
-
-  // Probe title for clean file name
-  let cleanTitle = 'zeon_media';
-  try {
-    const probe = await probeMedia(url);
-    if (probe.success && probe.title) {
-      cleanTitle = probe.title
-        .replace(/[/\\?%*:|"<>]/g, '_')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 80);
-    }
-  } catch {
-    // Keep fallback title
-  }
-
-  const platformArgs = getPlatformExtractorArgs(detected.platform, mode);
 
   const args: string[] = [
     ...getBaseYtDlpArgs(),
-    '-o', outputTemplate,
+    '-o', path.join(DOWNLOAD_DIR, `${jobId}.%(ext)s`),
+    '--print', 'after_move:%(.{title,filepath})j',
   ];
 
-  if (mode === 'audio') {
-    // True MP3 extraction with high-quality encoding
-    args.push(
-      '-f', 'ba/b',
-      '-x',
-      '--audio-format', 'mp3',
-      '--audio-quality', '0'
-    );
-  } else {
-    // Prioritize universal H.264 (avc1) video + AAC audio for 100% video visual playback.
-    // TikTok & Douyin: prioritize watermark-free stream.
-    if (detected.platform === 'tiktok' || detected.platform === 'douyin') {
-      args.push(
-        '-f', 'bv*[vcodec^=avc1]+ba/b[vcodec^=avc1]/bv*+ba/b',
-        '--merge-output-format', 'mp4',
-        '--postprocessor-args', 'ffmpeg:-movflags +faststart'
-      );
-    } else {
-      args.push(
-        '-f', 'bv*[vcodec^=avc][ext=mp4]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best',
-        '--merge-output-format', 'mp4',
-        '--postprocessor-args', 'ffmpeg:-movflags +faststart'
-      );
-    }
+  if (trim) {
+    args.push('--download-sections', `*${trim.startSeconds}-${trim.endSeconds}`, '--force-keyframes-at-cuts');
   }
 
-  // Filter out duplicate format/conversion flags that we already configured
-  const extraPlatformArgs = platformArgs.filter((arg, i, arr) => {
-    if (arg === '-f' || (i > 0 && arr[i - 1] === '-f')) return false;
-    if (arg === '-x' || arg === '--audio-format' || (i > 0 && arr[i - 1] === '--audio-format')) return false;
-    if (arg === '--audio-quality' || (i > 0 && arr[i - 1] === '--audio-quality')) return false;
+  if (mode === 'audio') {
+    args.push('-f', 'ba/b', '-x', '--audio-format', 'mp3', '--audio-quality', '0');
+  } else {
+    // TikTok & Douyin: prioritize watermark-free H.264 stream.
+    const format =
+      detected.platform === 'tiktok' || detected.platform === 'douyin'
+        ? 'bv*[vcodec^=avc1]+ba/b[vcodec^=avc1]/bv*+ba/b'
+        : 'bv*[vcodec^=avc][ext=mp4]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b';
+    args.push('-f', format, '--merge-output-format', 'mp4', '--postprocessor-args', 'ffmpeg:-movflags +faststart');
+  }
+
+  // Drop format/conversion flags already configured above
+  const extraPlatformArgs = getPlatformExtractorArgs(detected.platform, mode).filter((arg, i, arr) => {
+    const prev = arr[i - 1];
+    if (arg === '-f' || prev === '-f' || arg === '-x') return false;
+    if (arg === '--audio-format' || prev === '--audio-format') return false;
+    if (arg === '--audio-quality' || prev === '--audio-quality') return false;
+    if (arg === '--merge-output-format' || prev === '--merge-output-format') return false;
     return true;
   });
-  args.push(...extraPlatformArgs);
+  args.push(...extraPlatformArgs, '--', url);
 
-  args.push(url);
+  const cleanup = () => {
+    try {
+      for (const f of fs.readdirSync(DOWNLOAD_DIR)) {
+        if (f.startsWith(jobId)) fs.rmSync(path.join(DOWNLOAD_DIR, f), { force: true });
+      }
+    } catch {
+      // Directory already gone
+    }
+  };
 
   return new Promise((resolve, reject) => {
+    let stdout = '';
     let stderr = '';
-
-    const proc = spawn(/*turbopackIgnore: true*/ ytDlp, args, { windowsHide: true });
+    const proc = spawn(/*turbopackIgnore: true*/ getYtDlpPath(), args, { windowsHide: true });
 
     const onAbort = () => {
       killProcessTree(proc);
-      try {
-        const files = fs.readdirSync(tmpDir);
-        for (const f of files) {
-          if (f.startsWith(jobId)) {
-            fs.unlinkSync(path.join(tmpDir, f));
-          }
-        }
-      } catch {
-        // Ignore
-      }
+      cleanup();
       reject(new Error('Download request was cancelled.'));
     };
+    options?.signal?.addEventListener('abort', onAbort, { once: true });
 
-    if (options?.signal) {
-      options.signal.addEventListener('abort', onAbort, { once: true });
-    }
-
+    proc.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+    });
     proc.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
     });
 
     proc.on('close', (code) => {
-      if (options?.signal) {
-        options.signal.removeEventListener('abort', onAbort);
-      }
+      options?.signal?.removeEventListener('abort', onAbort);
+      if (options?.signal?.aborted) return;
 
       if (code !== 0) {
+        cleanup();
         const errorText = stderr.trim();
         if (isPrivacyOrLoginError(errorText, detected.displayName)) {
-          reject(new Error(`PRIVATE-RESTRICTED: This video is private or inside a restricted group and cannot be downloaded directly by the server.`));
+          reject(new Error(`PRIVATE-RESTRICTED: ${PRIVATE_MESSAGE}`));
           return;
         }
         reject(new Error(errorText || `Download engine exited with code ${code}`));
         return;
       }
 
-      // Locate the created file with jobId prefix
       try {
-        const files = fs.readdirSync(tmpDir);
-        const targetFile = files.find((f) => f.startsWith(jobId));
-
-        if (!targetFile) {
-          reject(new Error('Target file was not found in temporary cache.'));
+        const lastLine = stdout.trim().split('\n').pop() || '{}';
+        const printed = JSON.parse(lastLine) as { title?: string; filepath?: string };
+        const filePath = printed.filepath;
+        if (!filePath || !fs.existsSync(filePath)) {
+          cleanup();
+          reject(new Error('Downloaded file was not found in temporary cache.'));
           return;
         }
 
-        const fullPath = path.join(tmpDir, targetFile);
-        const stat = fs.statSync(fullPath);
-        const ext = path.extname(targetFile).toLowerCase().replace('.', '') || (mode === 'audio' ? 'mp3' : 'mp4');
-        const filename = `${cleanTitle}.${ext}`;
-        const contentType = ext === 'mp3' ? 'audio/mpeg' : 'video/mp4';
-
-        const cleanup = () => {
-          try {
-            if (fs.existsSync(fullPath)) {
-              fs.unlinkSync(fullPath);
-            }
-          } catch {
-            // Ignore cleanup errors
-          }
-        };
+        const ext = path.extname(filePath).toLowerCase().replace('.', '') || (mode === 'audio' ? 'mp3' : 'mp4');
+        const title = toSafeTitle(printed.title);
+        const filename = trim
+          ? `${title}_clip_${formatSecondsForFilename(trim.startSeconds)}-${formatSecondsForFilename(trim.endSeconds)}.${ext}`
+          : `${title}.${ext}`;
 
         resolve({
-          filePath: fullPath,
+          filePath,
           filename,
-          size: stat.size,
-          contentType,
+          size: fs.statSync(filePath).size,
+          contentType: ext === 'mp3' ? 'audio/mpeg' : 'video/mp4',
           cleanup,
         });
       } catch (err) {
+        cleanup();
         reject(err);
       }
     });
 
     proc.on('error', (err) => {
-      if (options?.signal) {
-        options.signal.removeEventListener('abort', onAbort);
-      }
+      options?.signal?.removeEventListener('abort', onAbort);
+      cleanup();
       reject(new Error(`Failed to start download process: ${err.message}`));
     });
   });
 }
 
-/**
- * Branch 2 - Trimmed Video / Audio Download:
- * Uses yt-dlp --download-sections and --force-keyframes-at-cuts to download and merge
- * ONLY the requested time range slice without downloading the entire video first.
- * Writes to an ephemeral file in os.tmpdir() and guarantees cleanup.
- */
+/** Full media download (no trimming). */
+export function stageMediaDownload(
+  url: string,
+  mode: DownloadMode,
+  options?: { signal?: AbortSignal }
+): Promise<StagedDownloadResult> {
+  return stageDownload(url, mode, null, options);
+}
+
+/** Downloads only the requested time range slice. */
 export async function stageTrimmedMediaDownload(
   url: string,
   mode: DownloadMode,
@@ -560,179 +430,9 @@ export async function stageTrimmedMediaDownload(
     isNaN(trim.startSeconds) ||
     isNaN(trim.endSeconds) ||
     trim.startSeconds < 0 ||
-    trim.endSeconds <= trim.startSeconds ||
     trim.endSeconds - trim.startSeconds < 1
   ) {
     throw new Error('Invalid trim range: start time must be >= 0 and end time must be at least 1 second after start.');
   }
-
-  if (options?.signal?.aborted) {
-    throw new Error('Download request was aborted.');
-  }
-
-  const ytDlp = getYtDlpPath();
-  const tmpDir = os.tmpdir();
-  const jobId = crypto.randomUUID();
-  const outputTemplate = path.join(tmpDir, `zeon-clip-${jobId}.%(ext)s`);
-
-  const detected = detectPlatform(url);
-  if (detected.platform === 'terabox') {
-    throw new Error('TeraBox cloud files cannot be trimmed server-side. Please use the Direct Web Player.');
-  }
-
-  // Probe media title for clean filename
-  let cleanTitle = 'zeon_media';
-  try {
-    const info = await fetchMediaInfo(url, 6000);
-    if (info.success && info.title) {
-      cleanTitle = info.title
-        .replace(/[/\\?%*:|"<>]/g, '_')
-        .replace(/\s+/g, '_')
-        .trim()
-        .slice(0, 60);
-    }
-  } catch {
-    // Keep fallback title
-  }
-
-  const startStr = formatSecondsForFilename(trim.startSeconds);
-  const endStr = formatSecondsForFilename(trim.endSeconds);
-  const baseFilename = `${cleanTitle}_clip_${startStr}-${endStr}`;
-
-  const platformArgs = getPlatformExtractorArgs(detected.platform, mode);
-
-  const args: string[] = [
-    ...getBaseYtDlpArgs(),
-    '--download-sections', `*${trim.startSeconds}-${trim.endSeconds}`,
-    '--force-keyframes-at-cuts',
-  ];
-
-  if (mode === 'audio') {
-    // Extract best audio for the specified section only
-    args.push(
-      '-x',
-      '--audio-format', 'mp3',
-      '--audio-quality', '0'
-    );
-  } else {
-    // Video Mode: Keep best video + best audio merged into MP4
-    if (detected.platform === 'tiktok' || detected.platform === 'douyin') {
-      args.push(
-        '-f', 'bv*[vcodec^=avc1]+ba/b[vcodec^=avc1]/bv*+ba/b',
-        '--merge-output-format', 'mp4'
-      );
-    } else {
-      args.push(
-        '-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b',
-        '--merge-output-format', 'mp4'
-      );
-    }
-  }
-
-  // Filter duplicate format/conversion args
-  const extraPlatformArgs = platformArgs.filter((arg, i, arr) => {
-    if (arg === '-f' || (i > 0 && arr[i - 1] === '-f')) return false;
-    if (arg === '-x' || arg === '--audio-format' || (i > 0 && arr[i - 1] === '--audio-format')) return false;
-    if (arg === '--audio-quality' || (i > 0 && arr[i - 1] === '--audio-quality')) return false;
-    return true;
-  });
-  args.push(...extraPlatformArgs);
-
-  args.push('-o', outputTemplate);
-  args.push(url);
-
-  const cleanup = () => {
-    try {
-      const files = fs.readdirSync(tmpDir);
-      for (const f of files) {
-        if (f.startsWith(`zeon-clip-${jobId}`)) {
-          try {
-            fs.unlinkSync(path.join(tmpDir, f));
-          } catch {
-            // Ignore individual delete errors
-          }
-        }
-      }
-    } catch {
-      // Ignore directory read errors
-    }
-  };
-
-  return new Promise((resolve, reject) => {
-    let stderr = '';
-    const proc = spawn(/*turbopackIgnore: true*/ ytDlp, args, { windowsHide: true });
-
-    const onAbort = () => {
-      killProcessTree(proc);
-      cleanup();
-      reject(new Error('Media clipping aborted by client.'));
-    };
-
-    if (options?.signal) {
-      if (options.signal.aborted) {
-        onAbort();
-        return;
-      }
-      options.signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    proc.stderr?.on('data', (chunk) => {
-      stderr += chunk.toString();
-    });
-
-    proc.on('close', (code) => {
-      if (options?.signal) {
-        options.signal.removeEventListener('abort', onAbort);
-      }
-
-      if (code !== 0) {
-        cleanup();
-        const errorText = stderr.trim();
-        if (isPrivacyOrLoginError(errorText, detected.displayName)) {
-          reject(new Error(`PRIVATE-RESTRICTED: This video is private or inside a restricted group and cannot be downloaded directly by the server.`));
-          return;
-        }
-        reject(new Error(errorText || `Trimming engine exited with code ${code}`));
-        return;
-      }
-
-      try {
-        const files = fs.readdirSync(tmpDir);
-        const targetFile = files.find(
-          (f) => f.startsWith(`zeon-clip-${jobId}`) && !f.endsWith('.part')
-        );
-
-        if (!targetFile) {
-          cleanup();
-          reject(new Error('Trimmed clip was not found in temporary cache.'));
-          return;
-        }
-
-        const fullPath = path.join(tmpDir, targetFile);
-        const stat = fs.statSync(fullPath);
-        const ext = path.extname(targetFile).toLowerCase().replace('.', '') || (mode === 'audio' ? 'mp3' : 'mp4');
-        const filename = `${baseFilename}.${ext}`;
-        const contentType = ext === 'mp3' ? 'audio/mpeg' : 'video/mp4';
-
-        resolve({
-          filePath: fullPath,
-          filename,
-          size: stat.size,
-          contentType,
-          cleanup,
-        });
-      } catch (err) {
-        cleanup();
-        reject(err);
-      }
-    });
-
-    proc.on('error', (err) => {
-      if (options?.signal) {
-        options.signal.removeEventListener('abort', onAbort);
-      }
-      cleanup();
-      reject(new Error(`Failed to start media clipping engine: ${err.message}`));
-    });
-  });
+  return stageDownload(url, mode, trim, options);
 }

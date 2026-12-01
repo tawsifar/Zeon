@@ -1,6 +1,5 @@
 import { inspectJpegMetadata, cleanJpeg } from '../engine/jpeg-cleaner';
 import { inspectPngMetadata, cleanPng, computeCrc32, PNG_SIGNATURE } from '../engine/png-cleaner';
-import { inspectWebpMetadata, cleanWebp } from '../engine/webp-cleaner';
 
 function assert(condition: boolean, message: string) {
   if (!condition) {

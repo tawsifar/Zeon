@@ -1,177 +1,99 @@
 import { NextRequest } from 'next/server';
 import fs from 'fs';
+import { Readable } from 'stream';
 import { stageMediaDownload, stageTrimmedMediaDownload, StagedDownloadResult } from '@/modules/public-downloader/server/executor';
 import { DownloadMode } from '@/modules/public-downloader/types';
 import { parseTimestampToSeconds } from '@/modules/public-downloader/time';
-import { detectPlatform } from '@/modules/public-downloader/platform-registry';
+import { detectPlatform, isValidMediaUrl } from '@/modules/public-downloader/platform-registry';
 import { isPrivacyOrLoginError } from '@/modules/public-downloader/privacy-detector';
+
+// Each download runs yt-dlp + ffmpeg; cap parallel jobs so a burst can't exhaust a small instance.
+const MAX_CONCURRENT_DOWNLOADS = Number(process.env.MAX_CONCURRENT_DOWNLOADS) || 3;
+let activeDownloads = 0;
+
+function jsonError(error: string, status: number) {
+  return Response.json({ error }, { status });
+}
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const url = searchParams.get('url');
-  const modeParam = searchParams.get('mode');
-  const mode: DownloadMode = modeParam === 'audio' ? 'audio' : 'video';
+  const url = searchParams.get('url')?.trim();
+  const mode: DownloadMode = searchParams.get('mode') === 'audio' ? 'audio' : 'video';
   const startTimeParam = searchParams.get('startTime');
   const endTimeParam = searchParams.get('endTime');
 
-  if (!url) {
-    return new Response(JSON.stringify({ error: 'Missing required "url" query parameter' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    });
+  if (!url || !isValidMediaUrl(url)) {
+    return jsonError('Please provide a valid public media URL.', 400);
   }
 
-  // Check whether precision time-range clipping is requested
-  const hasStart = startTimeParam !== null && startTimeParam.trim() !== '';
-  const hasEnd = endTimeParam !== null && endTimeParam.trim() !== '';
+  const hasStart = !!startTimeParam?.trim();
+  const hasEnd = !!endTimeParam?.trim();
+  let trim: { startSeconds: number; endSeconds: number } | null = null;
 
+  if (hasStart || hasEnd) {
+    if (!hasStart || !hasEnd) {
+      return jsonError('Both startTime and endTime parameters are required for clipped downloads.', 400);
+    }
+    const startSec = parseTimestampToSeconds(startTimeParam);
+    const endSec = parseTimestampToSeconds(endTimeParam);
+    if (startSec === null || endSec === null) {
+      return jsonError('Invalid timestamp format. Use MM:SS, HH:MM:SS, or numeric seconds.', 400);
+    }
+    if (endSec <= startSec) {
+      return jsonError('endTime must be greater than startTime.', 400);
+    }
+    if (endSec - startSec < 1) {
+      return jsonError('Minimum clip length is 1 second.', 400);
+    }
+    trim = { startSeconds: startSec, endSeconds: endSec };
+  }
+
+  if (activeDownloads >= MAX_CONCURRENT_DOWNLOADS) {
+    return jsonError('Server is busy with other downloads. Please try again in a minute.', 429);
+  }
+
+  activeDownloads++;
   let staged: StagedDownloadResult | null = null;
 
   try {
-    if (!hasStart && !hasEnd) {
-      // Branch 1 - Full Download (Default):
-      // Preserves exact existing pipeline, flags, and format selection untouched.
-      staged = await stageMediaDownload(url, mode, { signal: req.signal });
-    } else {
-      // Branch 2 - Trimmed Video / Audio Download:
-      if (!hasStart || !hasEnd) {
-        return new Response(
-          JSON.stringify({ error: 'Both startTime and endTime parameters are required for clipped downloads.' }),
-          {
-            status: 400,
-            headers: { 'Content-Type': 'application/json' },
-          }
-        );
-      }
+    staged = trim
+      ? await stageTrimmedMediaDownload(url, mode, trim, { signal: req.signal })
+      : await stageMediaDownload(url, mode, { signal: req.signal });
 
-      // Server-Side Validation: sanitize using strict numeric/timestamp regex
-      const startSec = parseTimestampToSeconds(startTimeParam);
-      const endSec = parseTimestampToSeconds(endTimeParam);
-
-      if (startSec === null || endSec === null) {
-        return new Response(
-          JSON.stringify({ error: 'Invalid timestamp format. Use MM:SS, HH:MM:SS, or numeric seconds.' }),
-          {
-            status: 400,
-            headers: { 'Content-Type': 'application/json' },
-          }
-        );
-      }
-
-      if (startSec < 0) {
-        return new Response(
-          JSON.stringify({ error: 'startTime must be greater than or equal to 0.' }),
-          {
-            status: 400,
-            headers: { 'Content-Type': 'application/json' },
-          }
-        );
-      }
-
-      if (endSec <= startSec) {
-        return new Response(
-          JSON.stringify({ error: 'endTime must be greater than startTime.' }),
-          {
-            status: 400,
-            headers: { 'Content-Type': 'application/json' },
-          }
-        );
-      }
-
-      if (endSec - startSec < 1) {
-        return new Response(
-          JSON.stringify({ error: 'Minimum clip length is 1 second.' }),
-          {
-            status: 400,
-            headers: { 'Content-Type': 'application/json' },
-          }
-        );
-      }
-
-      staged = await stageTrimmedMediaDownload(
-        url,
-        mode,
-        { startSeconds: startSec, endSeconds: endSec },
-        { signal: req.signal }
-      );
-    }
-
+    const done = staged.cleanup;
     const nodeStream = fs.createReadStream(staged.filePath);
-    let cleanedUp = false;
-    const safeCleanup = () => {
-      if (!cleanedUp && staged) {
-        cleanedUp = true;
-        staged.cleanup();
-      }
-    };
+    // Delete the temp file once the stream finishes, errors, or the client disconnects.
+    nodeStream.once('close', done);
 
-    const webStream = new ReadableStream({
-      start(controller) {
-        nodeStream.on('data', (chunk) => {
-          controller.enqueue(chunk);
-        });
-        nodeStream.on('end', () => {
-          controller.close();
-          safeCleanup();
-        });
-        nodeStream.on('close', () => {
-          safeCleanup();
-        });
-        nodeStream.on('error', (err) => {
-          controller.error(err);
-          safeCleanup();
-        });
-      },
-      cancel() {
-        nodeStream.destroy();
-        safeCleanup();
+    const safeAscii = staged.filename.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '');
+    return new Response(Readable.toWeb(nodeStream) as ReadableStream, {
+      headers: {
+        'Content-Type': staged.contentType,
+        'Content-Length': staged.size.toString(),
+        'X-File-Size': staged.size.toString(), // Next.js drops Content-Length on streamed bodies
+        'Content-Disposition': `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(staged.filename)}`,
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
       },
     });
-
-    // Clean RFC 6266 filename header
-    const safeAscii = staged.filename.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '');
-    const headers = new Headers();
-    headers.set('Content-Type', staged.contentType);
-    headers.set('Content-Length', staged.size.toString());
-    headers.set(
-      'Content-Disposition',
-      `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(staged.filename)}`
-    );
-    headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
-
-    return new Response(webStream, { headers });
   } catch (err: unknown) {
-    if (staged) {
-      try {
-        staged.cleanup();
-      } catch {
-        // Ignore cleanup errors on failure
-      }
-    }
+    staged?.cleanup();
     const errMessage = err instanceof Error ? err.message : 'Media download failed';
-    const detected = url ? detectPlatform(url) : null;
+    const detected = detectPlatform(url);
 
-    if (isPrivacyOrLoginError(errMessage, detected?.displayName) || errMessage.includes('PRIVATE-RESTRICTED')) {
-      return new Response(
-        JSON.stringify({
+    if (errMessage.startsWith('PRIVATE-RESTRICTED') || isPrivacyOrLoginError(errMessage, detected.displayName)) {
+      return Response.json(
+        {
           status: 'PRIVATE-RESTRICTED',
           isPrivateRestricted: true,
-          platform: detected?.displayName || 'Unknown',
+          platform: detected.displayName,
           message: 'This video is private or inside a restricted group and cannot be downloaded directly by the server.',
-        }),
-        {
-          status: 403,
-          headers: { 'Content-Type': 'application/json' },
-        }
+        },
+        { status: 403 }
       );
     }
 
-    return new Response(
-      JSON.stringify({ error: errMessage }),
-      {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' },
-      }
-    );
+    return jsonError(errMessage, 500);
+  } finally {
+    activeDownloads--;
   }
 }

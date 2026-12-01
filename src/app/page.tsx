@@ -14,7 +14,7 @@ export default function Home() {
   const isDark = theme === 'dark';
 
   return (
-    <div className="relative h-screen max-h-screen flex flex-col justify-between overflow-hidden select-none">
+    <div className="relative min-h-dvh flex flex-col justify-between overflow-x-hidden select-none">
       {/* Background Aesthetics: User-provided high-res light background or Dark midnight-aurora */}
       <BackgroundAesthetics />
 
@@ -25,9 +25,9 @@ export default function Home() {
       <Navbar />
 
       {/* Main Content Area */}
-      <main className="relative z-20 flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-1 w-full max-w-6xl mx-auto space-y-3 sm:space-y-4 my-auto">
+      <main className="relative z-20 flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-4 lg:py-1 w-full max-w-6xl mx-auto space-y-3 sm:space-y-4 my-auto">
         {/* Hero Typography Section */}
-        <div className="text-center space-y-2 max-w-2xl mx-auto pt-0 sm:pt-1 select-none">
+        <div className="text-center space-y-2 max-w-2xl mx-auto pt-0 sm:pt-1 select-none animate-fade-up">
           {/* Eyebrow Pill */}
           <div className="flex items-center justify-center gap-3">
             {isDark ? (
@@ -48,14 +48,14 @@ export default function Home() {
           {/* Main H1 Headline (Zero Em Dashes) */}
           <h1 className="text-3xl sm:text-4xl md:text-5xl font-extrabold tracking-tight leading-[1.12]">
             <span className={isDark ? 'text-white block' : 'text-[#0F172A] block'}>
-              Download, Train &amp; Clean
+              Download, Trim &amp; Clean
             </span>
             <span
               className={`block bg-clip-text text-transparent ${
                 isDark
-                  ? 'bg-gradient-to-r from-[#7A77FF] via-[#9B7BFF] to-[#C084FC]'
-                  : 'bg-gradient-to-r from-[#7C5CFF] via-[#A855F7] to-[#F48FB1]'
-              }`}
+                  ? 'bg-gradient-to-r from-[#7A77FF] via-[#C084FC] to-[#7A77FF]'
+                  : 'bg-gradient-to-r from-[#7C5CFF] via-[#F48FB1] to-[#7C5CFF]'
+              } animate-gradient-pan`}
             >
               Media, All in One Place.
             </span>
@@ -67,20 +67,24 @@ export default function Home() {
               isDark ? 'text-[#94A3B8]' : 'text-[#64748B]'
             }`}
           >
-            Grab videos and audio from almost any platform, train them for your needs,
-            and remove AI metadata from images quickly, easily, and securely.
+            Grab videos and audio from almost any platform, trim them to the exact moment,
+            and strip AI metadata from images quickly, easily, and privately.
           </p>
         </div>
 
         {/* Central Glassmorphic Command Card */}
-        <CentralCommandCard />
+        <div className="w-full animate-fade-up [animation-delay:120ms]">
+          <CentralCommandCard />
+        </div>
 
         {/* Supported Platforms Strip */}
-        <SupportedPlatformsBar />
+        <div className="w-full animate-fade-up [animation-delay:240ms]">
+          <SupportedPlatformsBar />
+        </div>
       </main>
 
       {/* Bottom Trust Footer Pill */}
-      <div className="relative z-20 pb-1">
+      <div className="relative z-20 pb-[max(0.25rem,env(safe-area-inset-bottom))] animate-fade-up [animation-delay:360ms]">
         <TrustFooterPill />
       </div>
     </div>

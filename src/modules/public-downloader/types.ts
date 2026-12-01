@@ -43,32 +43,6 @@ export interface TeraBoxFallbackData {
   guidance: string;
 }
 
-export interface MediaProbeResult {
-  success: boolean;
-  status?: string;
-  isPrivateRestricted?: boolean;
-  message?: string;
-  title?: string;
-  thumbnail?: string;
-  duration?: number;
-  durationFormatted?: string;
-  uploader?: string;
-  platform?: SupportedPlatform | string;
-  bestVideoFormat?: {
-    formatId: string;
-    ext: string;
-    resolution: string;
-    filesizeApprox?: number;
-  };
-  bestAudioFormat?: {
-    formatId: string;
-    ext: string;
-    abr?: number;
-  };
-  error?: string;
-  teraBoxFallback?: TeraBoxFallbackData;
-}
-
 export interface MediaInfoResult {
   success: boolean;
   status?: string;
@@ -78,6 +52,7 @@ export interface MediaInfoResult {
   duration?: number;
   durationFormatted?: string;
   thumbnail?: string;
+  uploader?: string;
   platform: string;
   error?: string;
   teraBoxFallback?: TeraBoxFallbackData;

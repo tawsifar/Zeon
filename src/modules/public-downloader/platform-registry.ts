@@ -318,9 +318,19 @@ export function detectPlatform(url: string): PlatformInfo {
   return PLATFORM_REGISTRY.unknown;
 }
 
+// Loopback, private, link-local and internal hostnames: never let the server fetch its own network (SSRF).
+const INTERNAL_HOST_REGEX =
+  /^(localhost|.*\.localhost|.*\.local|.*\.internal|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|\[.*\])$/i;
+
 export function isValidMediaUrl(url: string): boolean {
-  const info = detectPlatform(url);
-  return info.platform !== 'unknown';
+  if (!url || typeof url !== 'string' || detectPlatform(url).platform === 'unknown') return false;
+  const trimmed = url.trim();
+  try {
+    const { protocol, hostname } = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    return (protocol === 'http:' || protocol === 'https:') && !INTERNAL_HOST_REGEX.test(hostname);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -354,10 +364,6 @@ export function getPlatformExtractorArgs(platform: SupportedPlatform, mode: Down
         // Prioritize unwatermarked H.264 stream
         args.push('-f', 'bv*[vcodec^=avc1]+ba/b[vcodec^=avc1]/bv*+ba/b');
       }
-      break;
-
-    case 'youtube':
-      args.push('--extractor-args', 'youtube:player_client=android,web');
       break;
 
     case 'soundcloud':

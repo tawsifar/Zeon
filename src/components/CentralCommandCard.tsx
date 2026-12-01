@@ -27,7 +27,7 @@ import {
 import JSZip from 'jszip';
 import { useTheme } from '@/context/ThemeContext';
 import { detectPlatform } from '@/modules/public-downloader/detector';
-import { DownloadMode, MediaProbeResult, PlatformInfo } from '@/modules/public-downloader/types';
+import { DownloadMode, MediaInfoResult } from '@/modules/public-downloader/types';
 import { TrimControl } from '@/modules/public-downloader/components/TrimControl';
 import {
   formatSecondsToTimestamp,
@@ -50,6 +50,15 @@ import { LiquidButton } from '@/components/ui/liquid-glass-button';
 
 type InternalTab = 'video-audio' | 'clean-metadata';
 
+/** Turns raw yt-dlp stderr ("ERROR: [youtube] id: ... See https://...") into a short readable message. */
+function friendlyError(message: string): string {
+  return message
+    .replace(/^ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?/i, '')
+    .split(/\s+(Use --cookies|See\s+https?:|Also see)/)[0]
+    .trim()
+    .slice(0, 220);
+}
+
 export function CentralCommandCard() {
   const { theme } = useTheme();
   const isDark = theme === 'dark';
@@ -71,9 +80,12 @@ export function CentralCommandCard() {
   // ================= MODULE 1 & 2 STATE: VIDEO & AUDIO =================
   const [url, setUrl] = useState('');
   const [mode, setMode] = useState<DownloadMode>('video');
-  const [platform, setPlatform] = useState<PlatformInfo>(detectPlatform(''));
-  const [probeResult, setProbeResult] = useState<MediaProbeResult | null>(null);
+  const platform = useMemo(() => detectPlatform(url), [url]);
+  const [probeResult, setProbeResult] = useState<MediaInfoResult | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
   const [isProbing, setIsProbing] = useState(false);
+  const probeRequestIdRef = useRef(0);
+  const lastProbedUrlRef = useRef('');
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState(0);
@@ -91,11 +103,13 @@ export function CentralCommandCard() {
   }, []);
 
   const [copied, setCopied] = useState(false);
-  const [hasSubmitted, setHasSubmitted] = useState(false);
 
-  // Private Video Restriction State (Two-Layer Auto-Detection)
-  const [isPrivateRestricted, setIsPrivateRestricted] = useState(false);
-  const [privateReason, setPrivateReason] = useState<string | null>(null);
+  // Private Video Restriction (Two-Layer Auto-Detection):
+  // Layer 1 is derived from the URL pattern, Layer 2 comes back from the server probe.
+  const clientPrivate = useMemo(() => isLikelyPrivateMediaUrl(url), [url]);
+  const [serverPrivateReason, setServerPrivateReason] = useState<string | null>(null);
+  const isPrivateRestricted = clientPrivate.isPrivate || serverPrivateReason !== null;
+  const privateReason = clientPrivate.reason || serverPrivateReason;
   const [copiedModified, setCopiedModified] = useState(false);
 
   // Trimming State
@@ -113,54 +127,23 @@ export function CentralCommandCard() {
 
   const modifiedUrl = transformed?.modifiedUrl || url.trim();
 
-  // Auto-detect platform on URL changes
-  useEffect(() => {
-    const detected = detectPlatform(url);
-    setPlatform(detected);
-    setDownloadError(null);
-
-    // Layer 1: Instant Client-Side URL Pattern Detection
-    const clientPrivate = isLikelyPrivateMediaUrl(url);
-    if (clientPrivate.isPrivate) {
-      setIsPrivateRestricted(true);
-      setPrivateReason(clientPrivate.reason || null);
-    } else {
-      setIsPrivateRestricted(false);
-      setPrivateReason(null);
-    }
-
-    if (detected.isAudioFirst && mode !== 'audio') {
-      setMode('audio');
-    }
-
-    if (detected.platform !== 'unknown' && url.trim().length > 10) {
-      setHasSubmitted(true);
-      const handler = setTimeout(() => {
-        fetchMetadata(url.trim());
-      }, 500);
-      return () => clearTimeout(handler);
-    } else if (!url.trim()) {
-      setProbeResult(null);
-      setHasSubmitted(false);
-    }
-  }, [url]);
-
-  const fetchMetadata = async (targetUrl: string) => {
+  const fetchMetadata = useCallback(async (targetUrl: string) => {
+    // Responses for an older URL are dropped, so a slow probe can never overwrite a newer one.
+    const requestId = ++probeRequestIdRef.current;
+    lastProbedUrlRef.current = targetUrl;
     setIsProbing(true);
-    setDownloadError(null);
+    setProbeError(null);
     try {
       const res = await fetch(`/api/media-info?url=${encodeURIComponent(targetUrl)}`);
-      const data = await res.json();
+      const data: MediaInfoResult = await res.json();
+      if (requestId !== probeRequestIdRef.current) return;
 
       if (data.isPrivateRestricted || data.status === 'PRIVATE-RESTRICTED') {
-        setIsPrivateRestricted(true);
-        setPrivateReason(data.message || 'This video is private or restricted by group permissions.');
-        setProbeResult(null);
+        setServerPrivateReason(data.message || 'This video is private or restricted by group permissions.');
         return;
       }
 
       if (data.success) {
-        setIsPrivateRestricted(false);
         setProbeResult(data);
         if (typeof data.duration === 'number' && data.duration > 0) {
           const dur = data.duration;
@@ -171,44 +154,47 @@ export function CentralCommandCard() {
           setEndInput(formatSecondsToTimestamp(dur, forceHrs));
         }
       } else {
-        const probeRes = await fetch('/api/probe', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: targetUrl }),
-        });
-        const probeData: MediaProbeResult = await probeRes.json();
-
-        if (probeData.isPrivateRestricted || probeData.status === 'PRIVATE-RESTRICTED') {
-          setIsPrivateRestricted(true);
-          setPrivateReason(probeData.message || 'This video is private or restricted by group permissions.');
-          setProbeResult(null);
-          return;
-        }
-
-        if (probeData.success) {
-          setIsPrivateRestricted(false);
-          setProbeResult(probeData);
-          if (typeof probeData.duration === 'number' && probeData.duration > 0) {
-            const dur = probeData.duration;
-            const forceHrs = dur >= 3600;
-            setStartTime(0);
-            setEndTime(dur);
-            setStartInput(formatSecondsToTimestamp(0, forceHrs));
-            setEndInput(formatSecondsToTimestamp(dur, forceHrs));
-          }
-        }
+        setProbeError(friendlyError(data.error || 'Could not read details for this link.'));
       }
     } catch {
-      // Ignore
+      if (requestId === probeRequestIdRef.current) {
+        setProbeError('Network error while reading media details. Check your connection and try again.');
+      }
     } finally {
-      setIsProbing(false);
+      if (requestId === probeRequestIdRef.current) setIsProbing(false);
     }
+  }, []);
+
+  // Debounced auto-probe while the user types or pastes
+  useEffect(() => {
+    const target = url.trim();
+    if (platform.platform === 'unknown' || target.length <= 10) return;
+    const handler = setTimeout(() => fetchMetadata(target), 500);
+    return () => clearTimeout(handler);
+  }, [url, platform.platform, fetchMetadata]);
+
+  const handleUrlChange = (value: string) => {
+    setUrl(value);
+    // Reset everything tied to the previous link and invalidate any in-flight probe
+    probeRequestIdRef.current++;
+    lastProbedUrlRef.current = '';
+    setIsProbing(false);
+    setProbeResult(null);
+    setProbeError(null);
+    setServerPrivateReason(null);
+    setDownloadError(null);
+    if (detectPlatform(value).isAudioFirst) setMode('audio');
   };
 
   const handleContinueClick = () => {
-    if (!url.trim()) return;
-    setHasSubmitted(true);
-    fetchMetadata(url.trim());
+    const target = url.trim();
+    if (!target) return;
+    if (platform.platform === 'unknown') {
+      setProbeError('This does not look like a valid link. Paste a full URL starting with https://');
+      return;
+    }
+    if (target === lastProbedUrlRef.current && (isProbing || probeResult)) return;
+    fetchMetadata(target);
   };
 
   const handleCopyModified = async () => {
@@ -226,8 +212,7 @@ export function CentralCommandCard() {
     try {
       const text = await navigator.clipboard.readText();
       if (text) {
-        setUrl(text.trim());
-        setHasSubmitted(true);
+        handleUrlChange(text.trim());
         setCopied(true);
         setTimeout(() => setCopied(false), 2000);
       }
@@ -368,7 +353,8 @@ export function CentralCommandCard() {
         if (progressTimerRef.current) clearInterval(progressTimerRef.current);
         const errorData = await response.json().catch(() => null);
         const errMsg = errorData?.error || errorData?.message || `Download failed (HTTP ${response.status})`;
-        setDownloadError(errMsg);
+        if (errorData?.isPrivateRestricted) setServerPrivateReason(errorData.message || errMsg);
+        setDownloadError(friendlyError(errMsg));
         setIsDownloading(false);
         setDownloadProgress(0);
         return;
@@ -377,7 +363,7 @@ export function CentralCommandCard() {
       // Backend staging complete, receiving bytes
       if (progressTimerRef.current) clearInterval(progressTimerRef.current);
 
-      const contentLength = response.headers.get('content-length');
+      const contentLength = response.headers.get('x-file-size') || response.headers.get('content-length');
       const totalBytes = contentLength ? parseInt(contentLength, 10) : 0;
       const contentType = response.headers.get('content-type') || (mode === 'audio' ? 'audio/mpeg' : 'video/mp4');
 
@@ -486,7 +472,6 @@ export function CentralCommandCard() {
     injectCameraExif: false,
     cameraProfile: 'apple',
   });
-  const [isProcessingAll, setIsProcessingAll] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -608,7 +593,7 @@ export function CentralCommandCard() {
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(downloadUrl);
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
     } catch (err: unknown) {
       setGlobalError(`Error creating ZIP archive: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -627,12 +612,7 @@ export function CentralCommandCard() {
   const totalDetectedAi = items.filter((x) => x.hasAiMarkers).length;
   const totalCompleted = items.filter((x) => x.status === 'done').length;
 
-  const shouldShowExpansion =
-    hasSubmitted ||
-    url.trim().length > 0 ||
-    isProbing ||
-    probeResult !== null ||
-    isPrivateRestricted;
+  const shouldShowExpansion = url.trim().length > 0;
 
   return (
     <div
@@ -643,7 +623,7 @@ export function CentralCommandCard() {
       }`}
     >
       {/* Subtle Bottom Rim Light */}
-      <div className="absolute -bottom-[1px] left-1/4 right-1/4 h-[2px] bg-gradient-to-r from-transparent via-violet-500/60 to-transparent pointer-events-none rounded-full" />
+      <div className="absolute -bottom-[1px] left-1/4 right-1/4 h-[2px] bg-gradient-to-r from-transparent via-violet-500/70 to-transparent pointer-events-none rounded-full animate-glow-pulse" />
 
       {/* Main Content Area */}
       <div className="space-y-3.5">
@@ -676,7 +656,11 @@ export function CentralCommandCard() {
                 <input
                   type="text"
                   value={url}
-                  onChange={(e) => setUrl(e.target.value)}
+                  onChange={(e) => handleUrlChange(e.target.value)}
+                  inputMode="url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-label="Media URL"
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleContinueClick();
                   }}
@@ -694,7 +678,7 @@ export function CentralCommandCard() {
                     type="button"
                     onClick={handlePaste}
                     size="sm"
-                    className={`hidden sm:flex items-center gap-1 mr-1.5 px-2.5 py-1 h-7 rounded-full text-[11px] font-medium transition-colors ${
+                    className={`flex items-center gap-1 mr-1.5 px-2 sm:px-2.5 py-1 h-7 rounded-full text-[11px] font-medium transition-colors ${
                       isDark
                         ? 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-400 hover:text-white'
                         : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
@@ -702,7 +686,7 @@ export function CentralCommandCard() {
                     title="Paste from clipboard"
                   >
                     <Clipboard className="w-3 h-3" />
-                    <span>{copied ? 'Pasted!' : 'Paste'}</span>
+                    <span className="hidden sm:inline">{copied ? 'Pasted!' : 'Paste'}</span>
                   </LiquidButton>
                 )}
 
@@ -710,7 +694,7 @@ export function CentralCommandCard() {
                 <LiquidButton
                   type="button"
                   onClick={handleContinueClick}
-                  className="shrink-0 flex items-center justify-center gap-1 px-5 sm:px-6 py-2 h-9 rounded-full font-semibold text-xs sm:text-sm text-white bg-gradient-to-r from-[#8B5CF6] via-[#6366F1] to-[#3B82F6] hover:from-[#7C3AED] hover:to-[#2563EB] shadow-[0_4px_16px_rgba(99,102,241,0.5)] transition-all cursor-pointer"
+                  className="shine shrink-0 flex items-center justify-center gap-1 px-4 sm:px-6 py-2 h-9 rounded-full font-semibold text-xs sm:text-sm text-white bg-gradient-to-r from-[#8B5CF6] via-[#6366F1] to-[#3B82F6] hover:from-[#7C3AED] hover:to-[#2563EB] shadow-[0_4px_16px_rgba(99,102,241,0.5)] transition-all cursor-pointer"
                 >
                   {isProbing ? (
                     <div className="flex items-center gap-1.5">
@@ -731,11 +715,11 @@ export function CentralCommandCard() {
                     animate={{ opacity: 1, height: 'auto' }}
                     exit={{ opacity: 0, height: 0 }}
                     transition={{ duration: 0.25 }}
-                    className="space-y-3 pt-1 max-h-[46vh] overflow-y-auto pr-1"
+                    className="space-y-3 pt-1 lg:max-h-[46vh] lg:overflow-y-auto lg:pr-1"
                   >
                     {/* Platform Tag */}
                     {platform.platform !== 'unknown' && (
-                      <div className="flex items-center justify-between text-xs px-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
                         <div className="flex items-center gap-2">
                           <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>
                             Platform:
@@ -805,6 +789,17 @@ export function CentralCommandCard() {
                       </div>
                     )}
 
+                    {/* Probe failure: explain instead of failing silently */}
+                    {!isProbing && probeError && !isPrivateRestricted && (
+                      <div className="flex items-start gap-2 text-amber-600 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700/40 rounded-xl p-2.5 text-xs animate-fade-up">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>
+                          Couldn&apos;t preview this link: {probeError}
+                          {platform.platform !== 'unknown' && ' You can still try the download below.'}
+                        </span>
+                      </div>
+                    )}
+
                     {/* Private Video Detected Fallback Card */}
                     {isPrivateRestricted && (
                       <div className="bg-gradient-to-br from-amber-950/30 via-neutral-900/90 to-blue-950/20 border border-amber-500/40 rounded-2xl p-3.5 space-y-3 shadow-xl">
@@ -822,7 +817,7 @@ export function CentralCommandCard() {
                               </span>
                             </div>
                             <p className="text-xs text-white/90 leading-relaxed">
-                              This video is protected by group or privacy settings. Download directly from your browser session using the modified link:
+                              {privateReason || 'This video is protected by group or privacy settings.'} Download it from your own browser session using the modified link:
                             </p>
                           </div>
                         </div>
@@ -912,7 +907,7 @@ export function CentralCommandCard() {
                     {/* Public Media Probed Preview Card */}
                     {!isPrivateRestricted && !isTeraBox && probeResult?.success && (
                       <div
-                        className={`rounded-2xl p-3 border transition-all ${
+                        className={`rounded-2xl p-3 border transition-all animate-fade-up ${
                           isDark
                             ? 'bg-neutral-950/80 border-white/10'
                             : 'bg-white/80 border-slate-200 shadow-sm'
@@ -925,7 +920,9 @@ export function CentralCommandCard() {
                               <img
                                 src={probeResult.thumbnail}
                                 alt={probeResult.title || 'Thumbnail'}
-                                className="w-full h-full object-cover"
+                                referrerPolicy="no-referrer"
+                                decoding="async"
+                                className="w-full h-full object-cover animate-fade-up"
                               />
                               {probeResult.durationFormatted && (
                                 <span className="absolute bottom-1 right-1 bg-black/85 text-white text-[9px] font-mono px-1 py-0.2 rounded">
@@ -992,6 +989,7 @@ export function CentralCommandCard() {
                         initial={{ opacity: 0, height: 0 }}
                         animate={{ opacity: 1, height: 'auto' }}
                         exit={{ opacity: 0, height: 0 }}
+                        className="overflow-hidden"
                       >
                         <TrimControl
                           duration={probeResult?.duration}
@@ -1017,7 +1015,7 @@ export function CentralCommandCard() {
                           className={`w-full py-3 px-6 h-auto rounded-2xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
                             isDownloadDisabled
                               ? 'bg-neutral-800 text-neutral-500 cursor-not-allowed border border-neutral-700/40 opacity-50'
-                              : 'bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 text-white shadow-lg shadow-violet-600/30 active:scale-[0.99] border border-violet-400/30'
+                              : 'shine bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 text-white shadow-lg shadow-violet-600/30 hover:shadow-violet-600/50 hover:-translate-y-px active:scale-[0.99] border border-violet-400/30'
                           }`}
                         >
                           {isDownloading ? (
@@ -1052,7 +1050,7 @@ export function CentralCommandCard() {
                               animate={{ opacity: 1, height: 'auto', y: 0 }}
                               exit={{ opacity: 0, height: 0, y: -4 }}
                               transition={{ duration: 0.25 }}
-                              className={`p-3.5 rounded-2xl border backdrop-blur-xl shadow-lg transition-all ${
+                              className={`overflow-hidden p-3.5 rounded-2xl border backdrop-blur-xl shadow-lg ${
                                 isDark
                                   ? 'bg-neutral-900/90 border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.4)]'
                                   : 'bg-white/95 border-indigo-100 shadow-[0_8px_24px_rgba(99,102,241,0.12)]'
@@ -1101,7 +1099,7 @@ export function CentralCommandCard() {
                                   style={{ width: `${downloadProgress}%` }}
                                 >
                                   {downloadProgress < 100 && (
-                                    <div className="absolute inset-0 bg-white/30 animate-pulse" />
+                                    <div className="absolute inset-0 progress-stripes" />
                                   )}
                                 </div>
                               </div>
@@ -1118,8 +1116,8 @@ export function CentralCommandCard() {
                     )}
 
                     {downloadError && (
-                      <div className="flex items-center gap-2 text-red-400 bg-red-950/30 border border-red-800/40 rounded-xl p-2.5 text-xs">
-                        <AlertCircle className="w-4 h-4 shrink-0" />
+                      <div role="alert" className="flex items-start gap-2 text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/40 rounded-xl p-2.5 text-xs animate-fade-up">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
                         <span>{downloadError}</span>
                       </div>
                     )}
@@ -1135,7 +1133,7 @@ export function CentralCommandCard() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
               transition={{ duration: 0.18 }}
-              className="space-y-3 max-h-[46vh] overflow-y-auto pr-1"
+              className="space-y-3 lg:max-h-[46vh] lg:overflow-y-auto lg:pr-1"
             >
               {/* Privacy Guarantee Header */}
               <div
@@ -1206,7 +1204,8 @@ export function CentralCommandCard() {
                   multiple
                   accept=".jpg,.jpeg,.png,.webp,.avif,.heic"
                   onChange={(e) => {
-                    if (e.target.files) handleFiles(e.target.files);
+                    if (e.target.files) handleFiles(Array.from(e.target.files));
+                    e.target.value = ''; // allow re-selecting the same file
                   }}
                   className="hidden"
                 />
@@ -1271,6 +1270,7 @@ export function CentralCommandCard() {
                       <button
                         type="button"
                         onClick={handleClearAll}
+                        aria-label="Clear queue"
                         className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 transition-colors"
                         title="Clear queue"
                       >
@@ -1322,12 +1322,18 @@ export function CentralCommandCard() {
                               <Download className="w-3 h-3" />
                               <span>Save</span>
                             </LiquidButton>
+                          ) : item.status === 'error' ? (
+                            <span className="flex items-center gap-1 text-[10px] text-rose-500 max-w-[140px] sm:max-w-[220px]" title={item.error}>
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">{item.error || 'Failed'}</span>
+                            </span>
                           ) : (
                             <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
                           )}
                           <button
                             type="button"
                             onClick={() => handleRemoveItem(item.id)}
+                            aria-label={`Remove ${item.name}`}
                             className="text-slate-500 hover:text-red-400 p-1"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -1344,7 +1350,7 @@ export function CentralCommandCard() {
 
         {/* ================= BOTTOM INTERNAL TAB BAR ================= */}
         <div className="pt-1 flex items-center justify-center">
-          <div className="flex items-center gap-6 sm:gap-8 text-xs sm:text-sm font-semibold select-none">
+          <div className="flex items-center gap-4 sm:gap-8 text-xs sm:text-sm font-semibold select-none">
             {/* 1. Video & Audio Tab Trigger */}
             <button
               type="button"
@@ -1402,7 +1408,8 @@ export function CentralCommandCard() {
               }`}
             >
               <ImageIcon className="w-4 h-4" />
-              <span>Clean Image Metadata</span>
+              <span className="sm:hidden">Clean Metadata</span>
+              <span className="hidden sm:inline">Clean Image Metadata</span>
 
               {activeTab === 'clean-metadata' && (
                 <motion.div
