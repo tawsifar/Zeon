@@ -114,7 +114,7 @@ export function SupportedPlatformsBar() {
       {/* Title with flanking lines in Dark mode */}
       <div className="flex items-center justify-center gap-4">
         {isDark && (
-          <div className="h-[1px] w-16 sm:w-28 bg-gradient-to-r from-transparent to-white/15" />
+          <div className="hidden sm:block h-[1px] w-28 bg-gradient-to-r from-transparent to-white/15" />
         )}
         <span
           className={`text-xs font-semibold tracking-wide ${
@@ -124,14 +124,14 @@ export function SupportedPlatformsBar() {
           Works with your favorite platforms
         </span>
         {isDark && (
-          <div className="h-[1px] w-16 sm:w-28 bg-gradient-to-l from-transparent to-white/15" />
+          <div className="hidden sm:block h-[1px] w-28 bg-gradient-to-l from-transparent to-white/15" />
         )}
       </div>
 
       {/* Frosted Badge Strip */}
       <div className="flex justify-center">
         <div
-          className={`relative inline-flex flex-wrap items-center justify-center gap-4 sm:gap-6 px-6 py-2.5 rounded-full border backdrop-blur-xl transition-all ${
+          className={`relative inline-flex flex-wrap items-center justify-center gap-x-4 gap-y-2 sm:gap-6 px-5 sm:px-6 py-2.5 rounded-3xl sm:rounded-full border backdrop-blur-xl transition-all ${
             isDark
               ? 'bg-white/[0.03] border-white/[0.08] shadow-[0_8px_24px_rgba(0,0,0,0.3)]'
               : 'bg-white/70 border-white/90 shadow-[0_6px_20px_rgba(124,92,255,0.08)]'

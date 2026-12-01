@@ -16,9 +16,9 @@ export function BackgroundAesthetics() {
           <div className="absolute inset-0 bg-[#060711]" />
 
           {/* Deep Aurora Radial Atmospheric Glows */}
-          <div className="absolute -top-[20%] left-1/2 -translate-x-1/2 w-[1300px] h-[700px] bg-gradient-to-b from-indigo-600/30 via-purple-700/20 to-transparent blur-[140px] rounded-full" />
-          <div className="absolute top-[15%] -left-[10%] w-[750px] h-[750px] bg-indigo-700/25 blur-[160px] rounded-full" />
-          <div className="absolute top-[12%] -right-[10%] w-[750px] h-[750px] bg-purple-700/25 blur-[160px] rounded-full" />
+          <div className="absolute -top-[20%] left-1/2 -translate-x-1/2 w-[1300px] h-[700px] bg-gradient-to-b from-indigo-600/30 via-purple-700/20 to-transparent blur-[80px] lg:blur-[140px] rounded-full" />
+          <div className="absolute top-[15%] -left-[10%] w-[750px] h-[750px] bg-indigo-700/25 blur-[90px] lg:blur-[160px] rounded-full animate-aurora" />
+          <div className="absolute top-[12%] -right-[10%] w-[750px] h-[750px] bg-purple-700/25 blur-[90px] lg:blur-[160px] rounded-full animate-aurora [animation-delay:-9s]" />
 
           {/* Flowing Aurora Smoke & Silk Ribbons (SVG) */}
           <svg
@@ -83,16 +83,19 @@ export function BackgroundAesthetics() {
         <div className="absolute inset-0 transition-opacity duration-700 opacity-100">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src="/light-bg.png"
-            alt="Light Background"
+            src="/light-bg.webp"
+            alt=""
+            aria-hidden="true"
+            fetchPriority="high"
+            decoding="async"
             className="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"
           />
 
           {/* Floating Pearl Bubbles with Specular Caustics */}
-          <div className="absolute top-[26%] left-[8%] w-14 h-14 rounded-full bg-white/70 border border-white shadow-[0_8px_24px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.95)] backdrop-blur-md animate-float-bubble" />
-          <div className="absolute top-[62%] left-[6%] w-18 h-18 rounded-full bg-white/60 border border-white/90 shadow-[0_12px_32px_rgba(124,92,255,0.16),inset_0_3px_6px_rgba(255,255,255,0.95)] backdrop-blur-md animate-float-bubble [animation-delay:1.5s]" />
-          <div className="absolute top-[30%] right-[9%] w-12 h-12 rounded-full bg-white/65 border border-white shadow-[0_8px_20px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.95)] backdrop-blur-md animate-float-bubble [animation-delay:2.5s]" />
-          <div className="absolute top-[56%] right-[5%] w-16 h-16 rounded-full bg-white/55 border border-white/80 shadow-[0_10px_28px_rgba(124,92,255,0.12),inset_0_2px_5px_rgba(255,255,255,0.95)] backdrop-blur-md animate-float-bubble [animation-delay:3.5s]" />
+          <div className="absolute top-[26%] left-[8%] w-14 h-14 rounded-full bg-white/70 border border-white shadow-[0_8px_24px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.95)] hidden md:block animate-float-bubble" />
+          <div className="absolute top-[62%] left-[6%] w-18 h-18 rounded-full bg-white/60 border border-white/90 shadow-[0_12px_32px_rgba(124,92,255,0.16),inset_0_3px_6px_rgba(255,255,255,0.95)] hidden md:block animate-float-bubble [animation-delay:1.5s]" />
+          <div className="absolute top-[30%] right-[9%] w-12 h-12 rounded-full bg-white/65 border border-white shadow-[0_8px_20px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.95)] hidden md:block animate-float-bubble [animation-delay:2.5s]" />
+          <div className="absolute top-[56%] right-[5%] w-16 h-16 rounded-full bg-white/55 border border-white/80 shadow-[0_10px_28px_rgba(124,92,255,0.12),inset_0_2px_5px_rgba(255,255,255,0.95)] hidden md:block animate-float-bubble [animation-delay:3.5s]" />
         </div>
       )}
     </div>

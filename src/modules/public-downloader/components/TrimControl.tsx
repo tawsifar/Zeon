@@ -52,11 +52,11 @@ export function TrimControl({
   const clipSummaryText = `Selected Clip: ${formatSecondsToTimestamp(clipDuration, forceHours)} (from ${formatSecondsToTimestamp(startTime, forceHours)} to ${formatSecondsToTimestamp(endTime, forceHours)})`;
 
   // Handle pointer down on handles
-  const handlePointerDown = (type: 'start' | 'end') => (e: React.PointerEvent) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    isDraggingRef.current = type;
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    isDraggingRef.current = e.currentTarget.dataset.handle === 'end' ? 'end' : 'start';
+    e.currentTarget.setPointerCapture(e.pointerId);
   };
 
   // Handle pointer move
@@ -186,12 +186,13 @@ export function TrimControl({
 
             {/* Start Thumb Handle */}
             <div
-              onPointerDown={handlePointerDown('start')}
+              data-handle="start"
+              onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
               style={{ left: `${startPercent}%` }}
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-6 h-6 rounded-full bg-white border-2 border-violet-600 shadow-lg shadow-violet-600/50 cursor-ew-resize hover:scale-110 active:scale-125 transition-transform flex items-center justify-center group z-20"
+              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-6 h-6 rounded-full bg-white border-2 border-violet-600 shadow-lg shadow-violet-600/50 cursor-ew-resize touch-none hover:scale-110 active:scale-125 transition-transform flex items-center justify-center group z-20"
               title={`Start: ${formatSecondsToTimestamp(startTime, forceHours)}`}
             >
               <div className="w-1.5 h-1.5 rounded-full bg-violet-600" />
@@ -202,12 +203,13 @@ export function TrimControl({
 
             {/* End Thumb Handle */}
             <div
-              onPointerDown={handlePointerDown('end')}
+              data-handle="end"
+              onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
               style={{ left: `${endPercent}%` }}
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-6 h-6 rounded-full bg-white border-2 border-cyan-500 shadow-lg shadow-cyan-500/50 cursor-ew-resize hover:scale-110 active:scale-125 transition-transform flex items-center justify-center group z-20"
+              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-6 h-6 rounded-full bg-white border-2 border-cyan-500 shadow-lg shadow-cyan-500/50 cursor-ew-resize touch-none hover:scale-110 active:scale-125 transition-transform flex items-center justify-center group z-20"
               title={`End: ${formatSecondsToTimestamp(endTime, forceHours)}`}
             >
               <div className="w-1.5 h-1.5 rounded-full bg-cyan-500" />

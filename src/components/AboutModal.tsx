@@ -1,18 +1,16 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import Image from 'next/image';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
-  Zap,
   ShieldCheck,
   Film,
   Scissors,
   Lock,
   Layers,
   Sparkles,
-  ExternalLink,
   CheckCircle2,
 } from 'lucide-react';
 import { useTheme } from '@/context/ThemeContext';
@@ -26,6 +24,14 @@ interface AboutModalProps {
 export function AboutModal({ isOpen, onClose }: AboutModalProps) {
   const { theme } = useTheme();
   const isDark = theme === 'dark';
+
+  // Close on Escape for keyboard users
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
 
   const supportedPlatforms = [
     { name: 'YouTube', category: 'Video / Audio', color: '#FF0000', note: 'Videos, Shorts & Playlists' },

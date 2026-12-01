@@ -8,7 +8,7 @@ export function FloatingPlatformTiles() {
   const isDark = theme === 'dark';
 
   return (
-    <div className="absolute inset-0 pointer-events-none overflow-hidden select-none z-10 hidden lg:block">
+    <div className="absolute inset-0 pointer-events-none overflow-hidden select-none z-10 hidden xl:block">
       {/* ================= LEFT CLUSTER ================= */}
       <div className="absolute left-[1%] xl:left-[3%] 2xl:left-[6%] top-[14%] sm:top-[16%] w-[280px] xl:w-[320px] h-[480px]">
         {/* 1. YouTube Tile (Top-Left, Large, -rotate-12) */}
@@ -19,8 +19,8 @@ export function FloatingPlatformTiles() {
           <div
             className={`w-20 h-20 xl:w-24 xl:h-24 rounded-3xl flex items-center justify-center p-3 xl:p-4 transition-all duration-300 ${
               isDark
-                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_16px_40px_rgba(0,0,0,0.5),inset_0_1px_2px_rgba(255,255,255,0.25)] backdrop-blur-xl'
-                : 'bg-white/65 border border-white/90 shadow-[0_16px_36px_rgba(124,92,255,0.16),inset_0_2px_4px_rgba(255,255,255,0.9)] backdrop-blur-xl'
+                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_16px_40px_rgba(0,0,0,0.5),inset_0_1px_2px_rgba(255,255,255,0.25)]'
+                : 'bg-white/65 border border-white/90 shadow-[0_16px_36px_rgba(124,92,255,0.16),inset_0_2px_4px_rgba(255,255,255,0.9)]'
             }`}
           >
             <div className="w-12 h-8 xl:w-14 xl:h-10 rounded-xl bg-[#FF0000] flex items-center justify-center shadow-md shadow-red-600/30">
@@ -42,8 +42,8 @@ export function FloatingPlatformTiles() {
           <div
             className={`w-16 h-16 xl:w-18 xl:h-18 rounded-2xl flex items-center justify-center p-2.5 xl:p-3 transition-all duration-300 ${
               isDark
-                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_14px_36px_rgba(0,0,0,0.5),inset_0_1px_2px_rgba(255,255,255,0.2)] backdrop-blur-xl'
-                : 'bg-white/65 border border-white/90 shadow-[0_14px_32px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.9)] backdrop-blur-xl'
+                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_14px_36px_rgba(0,0,0,0.5),inset_0_1px_2px_rgba(255,255,255,0.2)]'
+                : 'bg-white/65 border border-white/90 shadow-[0_14px_32px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.9)]'
             }`}
           >
             <div className="w-10 h-10 xl:w-11 xl:h-11 rounded-xl bg-black flex items-center justify-center shadow-md shadow-black/40 relative overflow-hidden">
@@ -75,8 +75,8 @@ export function FloatingPlatformTiles() {
           <div
             className={`w-18 h-18 xl:w-20 xl:h-20 rounded-2xl flex items-center justify-center p-2.5 xl:p-3 transition-all duration-300 ${
               isDark
-                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_16px_40px_rgba(0,0,0,0.5),inset_0_1px_2px_rgba(255,255,255,0.2)] backdrop-blur-xl'
-                : 'bg-white/65 border border-white/90 shadow-[0_16px_36px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.9)] backdrop-blur-xl'
+                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_16px_40px_rgba(0,0,0,0.5),inset_0_1px_2px_rgba(255,255,255,0.2)]'
+                : 'bg-white/65 border border-white/90 shadow-[0_16px_36px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.9)]'
             }`}
           >
             <div className="w-10 h-10 xl:w-12 xl:h-12 rounded-xl bg-gradient-to-tr from-[#FD1D1D] via-[#E1306C] to-[#C13584] flex items-center justify-center p-2 shadow-md shadow-pink-500/20">
@@ -95,8 +95,8 @@ export function FloatingPlatformTiles() {
           <div
             className={`w-13 h-13 xl:w-14 xl:h-14 rounded-2xl flex items-center justify-center p-2 xl:p-2.5 transition-all duration-300 ${
               isDark
-                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_12px_28px_rgba(0,0,0,0.45),inset_0_1px_2px_rgba(255,255,255,0.2)] backdrop-blur-xl'
-                : 'bg-white/65 border border-white/90 shadow-[0_12px_28px_rgba(124,92,255,0.12),inset_0_2px_4px_rgba(255,255,255,0.9)] backdrop-blur-xl'
+                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_12px_28px_rgba(0,0,0,0.45),inset_0_1px_2px_rgba(255,255,255,0.2)]'
+                : 'bg-white/65 border border-white/90 shadow-[0_12px_28px_rgba(124,92,255,0.12),inset_0_2px_4px_rgba(255,255,255,0.9)]'
             }`}
           >
             <svg
@@ -122,8 +122,8 @@ export function FloatingPlatformTiles() {
           <div
             className={`w-16 h-16 xl:w-18 xl:h-18 rounded-2xl flex items-center justify-center p-2.5 xl:p-3 transition-all duration-300 ${
               isDark
-                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_14px_36px_rgba(0,0,0,0.5),inset_0_1px_2px_rgba(255,255,255,0.2)] backdrop-blur-xl'
-                : 'bg-white/65 border border-white/90 shadow-[0_14px_32px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.9)] backdrop-blur-xl'
+                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_14px_36px_rgba(0,0,0,0.5),inset_0_1px_2px_rgba(255,255,255,0.2)]'
+                : 'bg-white/65 border border-white/90 shadow-[0_14px_32px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.9)]'
             }`}
           >
             <div className="w-10 h-10 xl:w-11 xl:h-11 rounded-full bg-[#1ED760] flex items-center justify-center shadow-md shadow-emerald-500/25">
@@ -142,8 +142,8 @@ export function FloatingPlatformTiles() {
           <div
             className={`w-16 h-16 xl:w-18 xl:h-18 rounded-2xl flex items-center justify-center p-2.5 xl:p-3 transition-all duration-300 ${
               isDark
-                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_16px_38px_rgba(0,0,0,0.5),inset_0_1px_2px_rgba(255,255,255,0.2)] backdrop-blur-xl'
-                : 'bg-white/65 border border-white/90 shadow-[0_16px_34px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.9)] backdrop-blur-xl'
+                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_16px_38px_rgba(0,0,0,0.5),inset_0_1px_2px_rgba(255,255,255,0.2)]'
+                : 'bg-white/65 border border-white/90 shadow-[0_16px_34px_rgba(124,92,255,0.14),inset_0_2px_4px_rgba(255,255,255,0.9)]'
             }`}
           >
             <div className="w-10 h-10 xl:w-11 xl:h-11 rounded-xl bg-[#1877F2] flex items-center justify-center shadow-md shadow-blue-600/30">
@@ -162,8 +162,8 @@ export function FloatingPlatformTiles() {
           <div
             className={`w-14 h-14 xl:w-16 xl:h-16 rounded-2xl flex items-center justify-center p-2.5 xl:p-3 transition-all duration-300 ${
               isDark
-                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_14px_32px_rgba(0,0,0,0.45),inset_0_1px_2px_rgba(255,255,255,0.2)] backdrop-blur-xl'
-                : 'bg-white/65 border border-white/90 shadow-[0_14px_30px_rgba(124,92,255,0.12),inset_0_2px_4px_rgba(255,255,255,0.9)] backdrop-blur-xl'
+                ? 'bg-[#121631]/60 border border-white/20 shadow-[0_14px_32px_rgba(0,0,0,0.45),inset_0_1px_2px_rgba(255,255,255,0.2)]'
+                : 'bg-white/65 border border-white/90 shadow-[0_14px_30px_rgba(124,92,255,0.12),inset_0_2px_4px_rgba(255,255,255,0.9)]'
             }`}
           >
             <div className="w-9 h-9 xl:w-10 xl:h-10 rounded-xl bg-[#9146FF] flex items-center justify-center shadow-md shadow-purple-600/30">
@@ -184,8 +184,8 @@ export function FloatingPlatformTiles() {
             <div
               className={`w-20 h-20 xl:w-24 xl:h-24 rounded-3xl flex items-center justify-center p-2.5 xl:p-3 transition-all duration-300 ${
                 isDark
-                  ? 'bg-[#121631]/50 border border-white/15 shadow-[0_14px_36px_rgba(0,0,0,0.45)] backdrop-blur-xl'
-                  : 'bg-white/55 border border-white/80 shadow-[0_14px_30px_rgba(124,92,255,0.12)] backdrop-blur-xl'
+                  ? 'bg-[#121631]/50 border border-white/15 shadow-[0_14px_36px_rgba(0,0,0,0.45)]'
+                  : 'bg-white/55 border border-white/80 shadow-[0_14px_30px_rgba(124,92,255,0.12)]'
               }`}
             >
               {/* Cyan / Blue Audio Waveform Bars */}

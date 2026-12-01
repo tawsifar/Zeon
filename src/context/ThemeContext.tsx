@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
 
 type Theme = 'light' | 'dark';
 
@@ -16,42 +16,32 @@ const ThemeContext = createContext<ThemeContextType>({
   setTheme: () => {},
 });
 
+// The <html> class (set before paint by the inline script in layout.tsx) is the single source of truth.
+const THEME_EVENT = 'zeon:theme-change';
+const subscribe = (onChange: () => void) => {
+  window.addEventListener(THEME_EVENT, onChange);
+  return () => window.removeEventListener(THEME_EVENT, onChange);
+};
+const getSnapshot = (): Theme => (document.documentElement.classList.contains('dark') ? 'dark' : 'light');
+const getServerSnapshot = (): Theme => 'light';
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<Theme>('light');
-  const [mounted, setMounted] = useState(false);
+  const theme = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
-  useEffect(() => {
-    // Check saved preference or system preference
-    const saved = localStorage.getItem('zeon_theme') as Theme | null;
-    if (saved === 'light' || saved === 'dark') {
-      setThemeState(saved);
-      document.documentElement.classList.remove('light', 'dark');
-      document.documentElement.classList.add(saved);
-    } else {
-      // Default to light so the new iridescent background is shown immediately
-      document.documentElement.classList.remove('light', 'dark');
-      document.documentElement.classList.add('light');
+  const setTheme = useCallback((newTheme: Theme) => {
+    try {
+      localStorage.setItem('zeon_theme', newTheme);
+    } catch {
+      // Private mode / storage disabled: theme still applies for this visit
     }
-    setMounted(true);
-  }, []);
-
-  const setTheme = (newTheme: Theme) => {
-    setThemeState(newTheme);
-    localStorage.setItem('zeon_theme', newTheme);
     document.documentElement.classList.remove('light', 'dark');
     document.documentElement.classList.add(newTheme);
-  };
+    window.dispatchEvent(new Event(THEME_EVENT));
+  }, []);
 
-  const toggleTheme = () => {
-    const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-  };
+  const toggleTheme = useCallback(() => setTheme(getSnapshot() === 'dark' ? 'light' : 'dark'), [setTheme]);
 
-  return (
-    <ThemeContext.Provider value={{ theme, toggleTheme, setTheme }}>
-      {children}
-    </ThemeContext.Provider>
-  );
+  return <ThemeContext.Provider value={{ theme, toggleTheme, setTheme }}>{children}</ThemeContext.Provider>;
 }
 
 export function useTheme() {

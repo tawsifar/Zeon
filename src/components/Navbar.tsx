@@ -84,11 +84,13 @@ export function Navbar() {
 
   return (
     <>
-      <header className="relative z-40 w-full pt-3 pb-1 px-4 flex items-center justify-between max-w-6xl mx-auto select-none">
+      <header className="relative z-40 w-full pt-[max(0.75rem,env(safe-area-inset-top))] pb-1 px-3 sm:px-4 flex items-center justify-between gap-2 max-w-6xl mx-auto select-none animate-fade-up">
         {/* Left Brand Badge with Official Zeon Logo */}
-        <div
+        <button
+          type="button"
           onClick={handleHomeClick}
-          className="group flex items-center gap-2.5 px-3 py-1.5 rounded-full cursor-pointer transition-all duration-200 hover:scale-[1.03] active:scale-[0.98] bg-white/70 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/10 backdrop-blur-xl shadow-xs hover:shadow-md"
+          aria-label="Zeon home"
+          className="group flex items-center gap-2.5 px-2 sm:px-3 py-1.5 rounded-full cursor-pointer transition-all duration-200 hover:scale-[1.03] active:scale-[0.98] bg-white/70 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/10 backdrop-blur-xl shadow-xs hover:shadow-md"
         >
           <Image
             src="/zeon-icon.png"
@@ -98,13 +100,13 @@ export function Navbar() {
             className="w-6 h-6 object-contain rounded-md transition-transform duration-300 group-hover:scale-110"
             priority
           />
-          <span className="text-sm font-extrabold tracking-[0.16em] text-slate-900 dark:text-white font-sans">
+          <span className="hidden min-[400px]:inline text-sm font-extrabold tracking-[0.16em] text-slate-900 dark:text-white font-sans">
             ZEON
           </span>
           <span className="hidden sm:inline-block text-[9px] uppercase font-mono font-bold px-1.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
             PRO
           </span>
-        </div>
+        </button>
 
         {/* Center: Refined Floating Magnetic Dock Navigation Bar */}
         <div className="flex justify-center">

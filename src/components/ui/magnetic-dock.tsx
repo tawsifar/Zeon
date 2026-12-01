@@ -137,7 +137,7 @@ export function DockItem({
       <motion.div
         className={cn(
           "relative w-full h-full rounded-2xl overflow-hidden",
-          "backdrop-blur-md transition-all duration-200",
+          "transition-colors duration-200",
           "flex items-center justify-center",
           item.isActive
             ? "bg-slate-900 text-white dark:bg-zinc-800 dark:text-white shadow-[0_2px_10px_rgba(0,0,0,0.18)] dark:shadow-[0_2px_12px_rgba(0,0,0,0.5)] border border-slate-800/40 dark:border-zinc-700/80"

@@ -47,7 +47,6 @@ export function inspectJpegMetadata(buffer: Uint8Array): MetadataMarkers {
     if (segmentLength < 2 || offset + segmentLength > len) break;
 
     const payloadOffset = offset + 2;
-    const payloadLength = segmentLength - 2;
 
     // Check Marker types
     if (marker === 0xe1) {

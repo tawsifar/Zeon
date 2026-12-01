@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Plus_Jakarta_Sans, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 import { ThemeProvider } from '@/context/ThemeContext';
@@ -42,6 +42,16 @@ export const metadata: Metadata = {
   },
 };
 
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#f8f9ff' },
+    { media: '(prefers-color-scheme: dark)', color: '#060711' },
+  ],
+};
+
 export default function RootLayout({
   children,
 }: {
@@ -51,11 +61,9 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`light h-full antialiased ${plusJakartaSans.variable} ${jetbrainsMono.variable}`}
+      className={`light antialiased ${plusJakartaSans.variable} ${jetbrainsMono.variable}`}
     >
       <head>
-        <link rel="icon" href="/zeon-icon.png" type="image/png" />
-        <link rel="apple-touch-icon" href="/zeon-icon.png" />
         <script
           dangerouslySetInnerHTML={{
             __html: `
@@ -73,7 +81,7 @@ export default function RootLayout({
           }}
         />
       </head>
-      <body className="h-full min-h-screen overflow-hidden flex flex-col font-sans selection:bg-violet-500/30 selection:text-violet-200">
+      <body className="min-h-dvh flex flex-col font-sans selection:bg-violet-500/30 selection:text-violet-200">
         <ThemeProvider>{children}</ThemeProvider>
       </body>
     </html>

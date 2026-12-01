@@ -1,4 +1,4 @@
-import { TransformationResult, PrivatePlatformType } from './types';
+import { TransformationResult } from './types';
 
 export function transformPrivateVideoUrl(inputUrl: string): TransformationResult {
   const trimmed = inputUrl ? inputUrl.trim() : '';
@@ -57,7 +57,7 @@ export function transformPrivateVideoUrl(inputUrl: string): TransformationResult
 
     // 2. Instagram Transformation -> /embed/captioned/
     if (hostname.includes('instagram.com')) {
-      let pathname = parsed.pathname;
+      const pathname = parsed.pathname;
       // Extract post or reel shortcode: /p/:code/ or /reel/:code/
       const match = pathname.match(/\/(p|reel|tv)\/([A-Za-z0-9_-]+)/);
       if (match) {
