@@ -95,7 +95,6 @@ export function killProcessTree(proc: ChildProcess) {
 export function getBaseYtDlpArgs(): string[] {
   const args = [
     '--no-playlist',
-    '--no-warnings',
     '--quiet',
     '--extractor-args', 'youtube:player_client=android,web',
   ];
@@ -133,6 +132,14 @@ export function formatDuration(seconds?: number): string {
     return `${hrs}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   }
   return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+/** Logs yt-dlp's full stderr (warnings included) server-side and returns only the user-facing ERROR line. */
+function failureMessage(platform: string, stderr: string): string {
+  const text = stderr.trim();
+  if (text) console.error(`[yt-dlp] ${platform} failed:\n${text}`);
+  const errorLines = text.split('\n').filter((line) => line.startsWith('ERROR'));
+  return errorLines.at(-1) || text;
 }
 
 function toSafeTitle(title: unknown): string {
@@ -216,7 +223,7 @@ export async function fetchMediaInfo(url: string, timeoutMs = 30000): Promise<Me
           success: false,
           title: 'Unknown Media',
           platform: detected.displayName,
-          error: errorText || 'Failed to extract media information from this URL.',
+          error: failureMessage(detected.platform, errorText) || 'Failed to extract media information from this URL.',
         });
         return;
       }
@@ -367,7 +374,7 @@ async function stageDownload(
           reject(new Error(`PRIVATE-RESTRICTED: ${PRIVATE_MESSAGE}`));
           return;
         }
-        reject(new Error(errorText || `Download engine exited with code ${code}`));
+        reject(new Error(failureMessage(detected.platform, errorText) || `Download engine exited with code ${code}`));
         return;
       }
 
