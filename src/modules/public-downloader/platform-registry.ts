@@ -345,6 +345,11 @@ export function getPlatformExtractorArgs(platform: SupportedPlatform, mode: Down
   const args: string[] = [];
 
   switch (platform) {
+    case 'youtube':
+      // YouTube blocks datacenter IPs (HTTP 429/403); route only YouTube through a proxy to save proxy bandwidth.
+      if (process.env.YT_DLP_PROXY) args.push('--proxy', process.env.YT_DLP_PROXY);
+      break;
+
     case 'bilibili':
       args.push(
         '--add-header',
