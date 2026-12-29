@@ -617,7 +617,9 @@ export async function fetchYouTubeInfoViaInvidious(
   }
 
   try {
+    const started = Date.now();
     const video = await fetchYouTubeFromInvidious(videoId, { timeoutMs });
+    console.info(`[youtube-invidious] info ok ${videoId} via ${video.instance} (${Date.now() - started}ms)`);
     return {
       success: true,
       title: video.title,
@@ -640,11 +642,13 @@ export async function fetchYouTubeInfoViaInvidious(
       };
     }
 
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[youtube-invidious] info failed ${videoId}: ${msg}`);
     return {
       success: false,
       title: 'Unknown Media',
       platform: 'YouTube',
-      error: err instanceof Error ? err.message : String(err),
+      error: msg,
     };
   }
 }
@@ -683,8 +687,13 @@ export async function stageYouTubeDownloadViaInvidious(
     throw err;
   }
 
+  const started = Date.now();
   try {
-    return await downloadStreamsWithFfmpeg(directVideo, mode, trim, options);
+    const res = await downloadStreamsWithFfmpeg(directVideo, mode, trim, options);
+    console.info(
+      `[youtube-invidious] download ok ${videoId} (${mode}, direct via ${directVideo.instance}, ${res.size}B, ${Date.now() - started}ms)`
+    );
+    return res;
   } catch (directErr) {
     if (options?.signal?.aborted) throw directErr;
 
@@ -700,6 +709,10 @@ export async function stageYouTubeDownloadViaInvidious(
       preferredInstance: directVideo.instance,
     });
 
-    return downloadStreamsWithFfmpeg(proxiedVideo, mode, trim, options);
+    const res = await downloadStreamsWithFfmpeg(proxiedVideo, mode, trim, options);
+    console.info(
+      `[youtube-invidious] download ok ${videoId} (${mode}, local-proxy via ${proxiedVideo.instance}, ${res.size}B, ${Date.now() - started}ms)`
+    );
+    return res;
   }
 }

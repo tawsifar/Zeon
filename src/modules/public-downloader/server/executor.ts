@@ -424,10 +424,10 @@ export async function fetchMediaInfo(url: string, timeoutMs = 30000): Promise<Me
 
   if (detected.platform === 'youtube') {
     const deadline = Date.now() + timeoutMs;
-    const preferYtDlp = Boolean(process.env.YT_DLP_PROXY || process.env.YT_DLP_COOKIES_FILE);
+    const preferYtDlp = process.env.YOUTUBE_PREFER_YTDLP === '1';
 
     if (!preferYtDlp) {
-      const invidiousResult = await fetchYouTubeInfoViaInvidious(url, Math.min(timeoutMs, 12000));
+      const invidiousResult = await fetchYouTubeInfoViaInvidious(url, Math.min(timeoutMs, 14000));
       if (invidiousResult.success || invidiousResult.isPrivateRestricted) {
         return invidiousResult;
       }
@@ -655,7 +655,7 @@ async function stageDownload(
   }
 
   if (detected.platform === 'youtube') {
-    const preferYtDlp = Boolean(process.env.YT_DLP_PROXY || process.env.YT_DLP_COOKIES_FILE);
+    const preferYtDlp = process.env.YOUTUBE_PREFER_YTDLP === '1';
 
     if (!preferYtDlp) {
       try {
