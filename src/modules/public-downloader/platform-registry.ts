@@ -216,8 +216,8 @@ export function detectPlatform(url: string): PlatformInfo {
 
   const trimmed = url.trim();
 
-  // 1. YouTube (youtube.com, youtu.be, shorts)
-  if (/^(https?:\/\/)?(www\.|m\.)?(youtube\.com|youtu\.be)\/.+/i.test(trimmed)) {
+  // 1. YouTube (youtube.com, music.youtube.com, youtube-nocookie.com, youtu.be, shorts)
+  if (/^(https?:\/\/)?(www\.|m\.|music\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)\/.+/i.test(trimmed)) {
     return PLATFORM_REGISTRY.youtube;
   }
 
@@ -348,6 +348,10 @@ export function getPlatformExtractorArgs(platform: SupportedPlatform, mode: Down
     case 'youtube':
       // YouTube blocks datacenter IPs (HTTP 429/403); route only YouTube through a proxy to save proxy bandwidth.
       if (process.env.YT_DLP_PROXY) args.push('--proxy', process.env.YT_DLP_PROXY);
+      // Optional player_client override; omitted by default so yt-dlp uses its up-to-date working clients.
+      if (process.env.YT_DLP_YOUTUBE_PLAYER_CLIENT) {
+        args.push('--extractor-args', `youtube:player_client=${process.env.YT_DLP_YOUTUBE_PLAYER_CLIENT}`);
+      }
       break;
 
     case 'bilibili':

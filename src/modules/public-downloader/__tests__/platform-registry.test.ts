@@ -1,4 +1,5 @@
 import { detectPlatform, isValidMediaUrl, getPlatformExtractorArgs } from '../platform-registry';
+import { getBaseYtDlpArgs, isRetryableYouTubeClientError } from '../server/executor';
 import { isTeraBoxUrl, extractTeraBoxKey, getTeraBoxFallback, resolveTeraBox } from '../terabox-adapter';
 
 function assert(condition: boolean, message: string) {
@@ -15,6 +16,9 @@ async function runTests() {
   assert(detectPlatform('https://www.youtube.com/watch?v=dQw4w9WgXcQ').platform === 'youtube', 'YouTube standard watch URL');
   assert(detectPlatform('https://youtu.be/dQw4w9WgXcQ').platform === 'youtube', 'YouTube youtu.be short URL');
   assert(detectPlatform('https://m.youtube.com/shorts/abc123XYZ').platform === 'youtube', 'YouTube Shorts URL');
+  assert(detectPlatform('https://music.youtube.com/watch?v=dQw4w9WgXcQ').platform === 'youtube', 'YouTube Music URL');
+  assert(detectPlatform('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ').platform === 'youtube', 'YouTube nocookie embed URL');
+  assert(detectPlatform('https://www.youtube.com/live/dQw4w9WgXcQ').platform === 'youtube', 'YouTube Live URL');
 
   // 2. TikTok & Douyin
   console.log('2. Testing TikTok & Douyin URL detection...');
@@ -108,6 +112,32 @@ async function runTests() {
 
   const scArgs = getPlatformExtractorArgs('soundcloud', 'audio');
   assert(scArgs.includes('-x') && scArgs.includes('mp3'), 'SoundCloud extractor forces MP3 audio');
+
+  // YouTube base args must not hardcode broken android,web player_client override
+  const baseArgs = getBaseYtDlpArgs();
+  assert(!baseArgs.some((a) => a.includes('player_client=android,web')), 'Base args must not hardcode broken android,web player_client');
+  assert(baseArgs.includes('--remote-components') && baseArgs.includes('ejs:github'), 'Base args enable remote EJS components');
+
+  // Optional YT_DLP_YOUTUBE_PLAYER_CLIENT override
+  const prevClientEnv = process.env.YT_DLP_YOUTUBE_PLAYER_CLIENT;
+  delete process.env.YT_DLP_YOUTUBE_PLAYER_CLIENT;
+  assert(!getPlatformExtractorArgs('youtube', 'video').includes('--extractor-args'), 'YouTube defaults omit player_client override');
+  process.env.YT_DLP_YOUTUBE_PLAYER_CLIENT = 'default,-tv_samsung';
+  const ytOverrideArgs = getPlatformExtractorArgs('youtube', 'video');
+  assert(
+    ytOverrideArgs.includes('--extractor-args') && ytOverrideArgs.includes('youtube:player_client=default,-tv_samsung'),
+    'YouTube applies YT_DLP_YOUTUBE_PLAYER_CLIENT when configured'
+  );
+  if (prevClientEnv === undefined) delete process.env.YT_DLP_YOUTUBE_PLAYER_CLIENT;
+  else process.env.YT_DLP_YOUTUBE_PLAYER_CLIENT = prevClientEnv;
+
+  // Retryable YouTube client error classification
+  assert(isRetryableYouTubeClientError('ERROR: [youtube] id: No video formats found!'), 'No video formats found is retryable');
+  assert(isRetryableYouTubeClientError('ERROR: [youtube] id: Failed to extract any player response'), 'Player response failure is retryable');
+  assert(isRetryableYouTubeClientError('WARNING: YouTube is forcing SABR streaming'), 'SABR warning is retryable');
+  assert(isRetryableYouTubeClientError('WARNING: Formats skipped as they are DRM protected'), 'DRM warning is retryable');
+  assert(!isRetryableYouTubeClientError('ERROR: [youtube] id: Video unavailable'), 'Video unavailable is not retryable');
+  assert(!isRetryableYouTubeClientError('ERROR: [youtube] id: Private video'), 'Private video is not retryable');
 
   // 12. URL validation at the API trust boundary (yt-dlp option injection + SSRF)
   console.log('12. Testing URL validation guards...');
