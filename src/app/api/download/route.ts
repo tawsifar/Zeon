@@ -2,6 +2,8 @@ import { NextRequest } from 'next/server';
 import fs from 'fs';
 import { Readable } from 'stream';
 import { stageMediaDownload, stageTrimmedMediaDownload, StagedDownloadResult } from '@/modules/public-downloader/server/executor';
+import { stageYouTubeFromResolvedStreams } from '@/modules/public-downloader/server/youtube-downloader';
+import { isAllowedYouTubeStreamUrl, SelectedYouTubeStreams } from '@/modules/public-downloader/youtube-client';
 import { DownloadMode } from '@/modules/public-downloader/types';
 import { parseTimestampToSeconds } from '@/modules/public-downloader/time';
 import { detectPlatform, isValidMediaUrl } from '@/modules/public-downloader/platform-registry';
@@ -15,12 +17,50 @@ function jsonError(error: string, status: number) {
   return Response.json({ error }, { status });
 }
 
-export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const url = searchParams.get('url')?.trim();
-  const mode: DownloadMode = searchParams.get('mode') === 'audio' ? 'audio' : 'video';
-  const startTimeParam = searchParams.get('startTime');
-  const endTimeParam = searchParams.get('endTime');
+interface ResolvedStreamsPayload {
+  title?: string;
+  kind?: 'mux' | 'single' | 'audio';
+  videoUrl?: string;
+  audioUrl?: string;
+  videoNeedsTranscode?: boolean;
+  audioNeedsTranscode?: boolean;
+}
+
+function parseValidatedResolvedStreams(payload?: ResolvedStreamsPayload | null): { title?: string; selected: SelectedYouTubeStreams } | null {
+  if (!payload || typeof payload !== 'object') return null;
+  if (payload.kind !== 'mux' && payload.kind !== 'single' && payload.kind !== 'audio') return null;
+
+  const videoUrl = typeof payload.videoUrl === 'string' ? payload.videoUrl : undefined;
+  const audioUrl = typeof payload.audioUrl === 'string' ? payload.audioUrl : undefined;
+  if (videoUrl && !isAllowedYouTubeStreamUrl(videoUrl)) return null;
+  if (audioUrl && !isAllowedYouTubeStreamUrl(audioUrl)) return null;
+
+  if (payload.kind === 'mux' && (!videoUrl || !audioUrl)) return null;
+  if (payload.kind === 'single' && !videoUrl) return null;
+  if (payload.kind === 'audio' && !audioUrl) return null;
+
+  return {
+    title: typeof payload.title === 'string' ? payload.title : undefined,
+    selected: {
+      kind: payload.kind,
+      videoUrl,
+      audioUrl,
+      videoNeedsTranscode: Boolean(payload.videoNeedsTranscode),
+      audioNeedsTranscode: Boolean(payload.audioNeedsTranscode),
+    },
+  };
+}
+
+async function handleDownload(params: {
+  url?: string;
+  mode: DownloadMode;
+  startTimeParam?: string | null;
+  endTimeParam?: string | null;
+  resolvedStreams?: ResolvedStreamsPayload | null;
+  signal: AbortSignal;
+}) {
+  const { mode, startTimeParam, endTimeParam, resolvedStreams, signal } = params;
+  const url = params.url?.trim();
 
   if (!url || !isValidMediaUrl(url)) {
     return jsonError('Please provide a valid public media URL.', 400);
@@ -56,9 +96,27 @@ export async function GET(req: NextRequest) {
   let staged: StagedDownloadResult | null = null;
 
   try {
-    staged = trim
-      ? await stageTrimmedMediaDownload(url, mode, trim, { signal: req.signal })
-      : await stageMediaDownload(url, mode, { signal: req.signal });
+    const detected = detectPlatform(url);
+    const validatedResolved =
+      detected.platform === 'youtube' ? parseValidatedResolvedStreams(resolvedStreams) : null;
+
+    if (validatedResolved) {
+      try {
+        staged = await stageYouTubeFromResolvedStreams(validatedResolved, mode, trim, { signal });
+      } catch (resolvedErr) {
+        if (signal.aborted) throw resolvedErr;
+        console.warn(
+          '[youtube-resolved] FFmpeg staging of client-resolved streams failed, falling back to server pipeline:',
+          resolvedErr instanceof Error ? resolvedErr.message : String(resolvedErr)
+        );
+      }
+    }
+
+    if (!staged) {
+      staged = trim
+        ? await stageTrimmedMediaDownload(url, mode, trim, { signal })
+        : await stageMediaDownload(url, mode, { signal });
+    }
 
     const done = staged.cleanup;
     const nodeStream = fs.createReadStream(staged.filePath);
@@ -96,4 +154,39 @@ export async function GET(req: NextRequest) {
   } finally {
     activeDownloads--;
   }
+}
+
+export async function GET(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  return handleDownload({
+    url: searchParams.get('url') ?? undefined,
+    mode: searchParams.get('mode') === 'audio' ? 'audio' : 'video',
+    startTimeParam: searchParams.get('startTime'),
+    endTimeParam: searchParams.get('endTime'),
+    signal: req.signal,
+  });
+}
+
+export async function POST(req: NextRequest) {
+  let body: {
+    url?: string;
+    mode?: string;
+    startTime?: string | null;
+    endTime?: string | null;
+    resolvedStreams?: ResolvedStreamsPayload | null;
+  };
+  try {
+    body = await req.json();
+  } catch {
+    return jsonError('Invalid JSON request body.', 400);
+  }
+
+  return handleDownload({
+    url: body.url,
+    mode: body.mode === 'audio' ? 'audio' : 'video',
+    startTimeParam: body.startTime,
+    endTimeParam: body.endTime,
+    resolvedStreams: body.resolvedStreams,
+    signal: req.signal,
+  });
 }

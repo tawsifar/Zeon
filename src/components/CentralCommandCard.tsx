@@ -36,6 +36,11 @@ import {
   validateTrimInputs,
 } from '@/modules/public-downloader/time';
 import { isLikelyPrivateMediaUrl } from '@/modules/public-downloader/privacy-detector';
+import {
+  ResolvedBrowserYouTubeData,
+  resolveYouTubeInBrowser,
+  selectYouTubeStreams,
+} from '@/modules/public-downloader/youtube-client';
 import { transformPrivateVideoUrl } from '@/modules/private-link-helper/transformer';
 import {
   ProcessedItem,
@@ -86,6 +91,7 @@ export function CentralCommandCard() {
   const [isProbing, setIsProbing] = useState(false);
   const probeRequestIdRef = useRef(0);
   const lastProbedUrlRef = useRef('');
+  const resolvedYouTubeRef = useRef<ResolvedBrowserYouTubeData | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState(0);
@@ -134,9 +140,24 @@ export function CentralCommandCard() {
     setIsProbing(true);
     setProbeError(null);
     try {
-      const res = await fetch(`/api/media-info?url=${encodeURIComponent(targetUrl)}`);
-      const data: MediaInfoResult = await res.json();
-      if (requestId !== probeRequestIdRef.current) return;
+      let data: MediaInfoResult | null = null;
+
+      // For YouTube, resolve metadata + CDN streams directly in the browser via CORS-enabled
+      // public Invidious instances first so datacenter IP blocks on the host never slow down previews.
+      if (detectPlatform(targetUrl).platform === 'youtube') {
+        const browserResolved = await resolveYouTubeInBrowser(targetUrl);
+        if (requestId !== probeRequestIdRef.current) return;
+        if (browserResolved) {
+          resolvedYouTubeRef.current = browserResolved;
+          data = browserResolved.info;
+        }
+      }
+
+      if (!data) {
+        const res = await fetch(`/api/media-info?url=${encodeURIComponent(targetUrl)}`);
+        data = (await res.json()) as MediaInfoResult;
+        if (requestId !== probeRequestIdRef.current) return;
+      }
 
       if (data.isPrivateRestricted || data.status === 'PRIVATE-RESTRICTED') {
         setServerPrivateReason(data.message || 'This video is private or restricted by group permissions.');
@@ -178,6 +199,7 @@ export function CentralCommandCard() {
     // Reset everything tied to the previous link and invalidate any in-flight probe
     probeRequestIdRef.current++;
     lastProbedUrlRef.current = '';
+    resolvedYouTubeRef.current = null;
     setIsProbing(false);
     setProbeResult(null);
     setProbeError(null);
@@ -345,9 +367,58 @@ export function CentralCommandCard() {
     }, 250);
 
     try {
-      const response = await fetch(downloadUrl, {
-        signal: abortController.signal,
-      });
+      let response: Response;
+
+      // For YouTube, send browser-resolved GoogleVideo stream URLs via POST /api/download so
+      // server-side FFmpeg can mux/trim/convert even when the host IP is blocked from youtube.com.
+      if (platform.platform === 'youtube') {
+        const trimmedUrl = url.trim();
+        let resolved =
+          resolvedYouTubeRef.current?.url === trimmedUrl ? resolvedYouTubeRef.current : null;
+        if (!resolved) {
+          resolved = await resolveYouTubeInBrowser(trimmedUrl, abortController.signal);
+          if (resolved) resolvedYouTubeRef.current = resolved;
+        }
+
+        const selected = resolved
+          ? selectYouTubeStreams(resolved.adaptiveFormats, resolved.formatStreams, mode)
+          : null;
+
+        if (resolved?.info.title && !probeResult?.title) {
+          const resolvedCleanTitle = resolved.info.title
+            .replace(/[/\\?%*:|"<>]/g, '_')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 60);
+          targetFilename = isTrimEnabled
+            ? `${resolvedCleanTitle}_clip_${formatSecondsForFilename(startTime)}-${formatSecondsForFilename(endTime)}.${ext}`
+            : `${resolvedCleanTitle}.${ext}`;
+        }
+
+        if (selected) {
+          response = await fetch('/api/download', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: trimmedUrl,
+              mode,
+              startTime: isTrimEnabled ? startInput.trim() : undefined,
+              endTime: isTrimEnabled ? endInput.trim() : undefined,
+              resolvedStreams: {
+                title: resolved?.info.title || probeResult?.title,
+                ...selected,
+              },
+            }),
+            signal: abortController.signal,
+          });
+        } else {
+          response = await fetch(downloadUrl, { signal: abortController.signal });
+        }
+      } else {
+        response = await fetch(downloadUrl, {
+          signal: abortController.signal,
+        });
+      }
 
       if (!response.ok) {
         if (progressTimerRef.current) clearInterval(progressTimerRef.current);

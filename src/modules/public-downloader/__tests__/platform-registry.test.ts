@@ -1,6 +1,6 @@
 import { detectPlatform, isValidMediaUrl, getPlatformExtractorArgs } from '../platform-registry';
 import { getBaseYtDlpArgs, isRetryableYouTubeClientError } from '../server/executor';
-import { extractYouTubeVideoId, selectYouTubeStreams } from '../server/youtube-downloader';
+import { extractYouTubeVideoId, isAllowedYouTubeStreamUrl, selectYouTubeStreams } from '../server/youtube-downloader';
 import { isTeraBoxUrl, extractTeraBoxKey, getTeraBoxFallback, resolveTeraBox } from '../terabox-adapter';
 
 function assert(condition: boolean, message: string) {
@@ -166,6 +166,13 @@ async function runTests() {
 
   const progressiveSel = selectYouTubeStreams([], [{ itag: '18', url: 'https://cdn.example/360.mp4', type: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', qualityLabel: '360p', bitrate: '500000' }], 'video');
   assert(progressiveSel?.kind === 'single' && progressiveSel.videoUrl === 'https://cdn.example/360.mp4', 'Progressive MP4 fallback works when adaptiveFormats is empty');
+
+  // Strict SSRF guard for client-resolved YouTube stream URLs
+  assert(isAllowedYouTubeStreamUrl('https://rr1---sn-qja5m5-59.googlevideo.com/videoplayback?itag=137&sig=abc'), 'Official GoogleVideo HTTPS /videoplayback allowed');
+  assert(!isAllowedYouTubeStreamUrl('http://rr1---sn-qja5m5-59.googlevideo.com/videoplayback?itag=137'), 'Non-HTTPS GoogleVideo rejected');
+  assert(!isAllowedYouTubeStreamUrl('https://googlevideo.com.evil.com/videoplayback?itag=137'), 'Spoofed domain rejected');
+  assert(!isAllowedYouTubeStreamUrl('https://rr1.googlevideo.com/otherpath'), 'Non-/videoplayback path rejected');
+  assert(!isAllowedYouTubeStreamUrl('http://127.0.0.1:3000/api/health'), 'Loopback SSRF URL rejected');
 
   // 12. URL validation at the API trust boundary (yt-dlp option injection + SSRF)
   console.log('12. Testing URL validation guards...');

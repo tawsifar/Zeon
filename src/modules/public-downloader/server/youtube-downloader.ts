@@ -14,6 +14,25 @@ import {
   killProcessTree,
   StagedDownloadResult,
 } from './executor';
+import {
+  extractYouTubeVideoId,
+  InvidiousFormat,
+  InvidiousVideoResponse,
+  isAllowedYouTubeStreamUrl,
+  SelectedYouTubeStreams,
+  selectYouTubeStreams,
+} from '../youtube-client';
+
+export {
+  extractYouTubeVideoId,
+  isAllowedYouTubeStreamUrl,
+  selectYouTubeStreams,
+};
+export type {
+  InvidiousFormat,
+  InvidiousVideoResponse,
+  SelectedYouTubeStreams,
+};
 
 const PRIVATE_MESSAGE =
   'This video is private or inside a restricted group and cannot be downloaded directly by the server.';
@@ -27,80 +46,6 @@ const BROWSER_USER_AGENT =
 const REGISTRY_CACHE_TTL_MS = 10 * 60 * 1000;
 let cachedInstances: { urls: string[]; expiresAt: number } | null = null;
 let lastWorkingInstance: string | null = null;
-
-export interface InvidiousFormat {
-  itag?: string;
-  url?: string;
-  type?: string;
-  container?: string;
-  encoding?: string;
-  qualityLabel?: string;
-  resolution?: string;
-  bitrate?: string | number;
-  audioChannels?: number;
-  fps?: number;
-}
-
-export interface InvidiousVideoResponse {
-  error?: string;
-  videoId?: string;
-  title?: string;
-  lengthSeconds?: number;
-  author?: string;
-  videoThumbnails?: Array<{ quality?: string; url?: string; width?: number; height?: number }>;
-  formatStreams?: InvidiousFormat[];
-  adaptiveFormats?: InvidiousFormat[];
-}
-
-export interface SelectedYouTubeStreams {
-  kind: 'mux' | 'single' | 'audio';
-  videoUrl?: string;
-  audioUrl?: string;
-  videoNeedsTranscode?: boolean;
-  audioNeedsTranscode?: boolean;
-}
-
-/**
- * Extracts the canonical 11-character YouTube video ID from any supported YouTube URL:
- * watch?v=, youtu.be/, shorts/, live/, embed/, music.youtube.com, youtube-nocookie.com.
- */
-export function extractYouTubeVideoId(rawUrl: string): string | null {
-  if (!rawUrl || typeof rawUrl !== 'string') return null;
-  const trimmed = rawUrl.trim();
-  const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-
-  try {
-    const parsed = new URL(normalized);
-    const host = parsed.hostname.toLowerCase();
-
-    let candidate: string | null = null;
-    if (host === 'youtu.be' || host.endsWith('.youtu.be')) {
-      candidate = parsed.pathname.split('/').filter(Boolean)[0] || null;
-    } else if (
-      host === 'youtube.com' ||
-      host.endsWith('.youtube.com') ||
-      host === 'youtube-nocookie.com' ||
-      host.endsWith('.youtube-nocookie.com')
-    ) {
-      const vParam = parsed.searchParams.get('v');
-      if (vParam) {
-        candidate = vParam;
-      } else {
-        const segments = parsed.pathname.split('/').filter(Boolean);
-        if (segments.length >= 2 && ['shorts', 'embed', 'live', 'v'].includes(segments[0].toLowerCase())) {
-          candidate = segments[1];
-        }
-      }
-    }
-
-    if (candidate && /^[A-Za-z0-9_-]{11}$/.test(candidate)) {
-      return candidate;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
 
 function getFfmpegExecutable(): string {
   if (process.env.FFMPEG_PATH && fs.existsSync(process.env.FFMPEG_PATH)) {
@@ -390,106 +335,6 @@ async function fetchYouTubeFromInvidious(
   throw new Error(errors[0] || 'No public Invidious instance returned playable YouTube streams.');
 }
 
-function parseQualityHeight(fmt: InvidiousFormat): number {
-  const label = fmt.qualityLabel || fmt.resolution || '';
-  const match = label.match(/(\d{3,4})p/i);
-  if (match) return parseInt(match[1], 10);
-  const dim = label.match(/x(\d{3,4})/i);
-  if (dim) return parseInt(dim[1], 10);
-  return 0;
-}
-
-function parseBitrate(fmt: InvidiousFormat): number {
-  const n = Number(fmt.bitrate);
-  return Number.isFinite(n) ? n : 0;
-}
-
-/**
- * Selects the optimal video/audio stream pair from Invidious formats:
- * - Audio mode: highest-bitrate AAC/Opus audio stream.
- * - Video mode: prefers highest-resolution H.264 MP4 (up to 1080p) + highest-bitrate AAC M4A
- *   for fast zero-reencode MP4 muxing with universal playback compatibility.
- */
-export function selectYouTubeStreams(
-  adaptiveFormats: InvidiousFormat[],
-  formatStreams: InvidiousFormat[],
-  mode: DownloadMode
-): SelectedYouTubeStreams | null {
-  const audioFormats = adaptiveFormats
-    .filter((f) => f.url && (f.type || '').toLowerCase().startsWith('audio/'))
-    .sort((a, b) => parseBitrate(b) - parseBitrate(a));
-
-  if (mode === 'audio') {
-    const preferredAudio =
-      audioFormats.find((f) => (f.type || '').toLowerCase().includes('audio/mp4')) ||
-      audioFormats[0] ||
-      formatStreams.find((f) => !!f.url);
-    if (!preferredAudio?.url) return null;
-    return { kind: 'audio', audioUrl: preferredAudio.url };
-  }
-
-  const videoFormats = adaptiveFormats.filter(
-    (f) => f.url && (f.type || '').toLowerCase().startsWith('video/')
-  );
-
-  // Sort by resolution (prefer <= 1080p so H.264/MP4 stays fast and memory-safe), then bitrate.
-  const scoreVideo = (f: InvidiousFormat) => {
-    const h = parseQualityHeight(f);
-    const cappedH = h > 1080 ? 1080 - (h - 1080) * 0.01 : h;
-    return cappedH * 1_000_000_000 + parseBitrate(f);
-  };
-
-  const h264Mp4Videos = videoFormats
-    .filter((f) => {
-      const t = (f.type || '').toLowerCase();
-      return t.includes('video/mp4') && (t.includes('avc1') || t.includes('avc'));
-    })
-    .sort((a, b) => scoreVideo(b) - scoreVideo(a));
-
-  const aacAudio = audioFormats.find((f) => (f.type || '').toLowerCase().includes('audio/mp4'));
-  const anyAudio = aacAudio || audioFormats[0];
-
-  // Best case: H.264 MP4 + AAC M4A -> pure stream copy into MP4 with zero transcoding!
-  if (h264Mp4Videos[0]?.url && anyAudio?.url) {
-    return {
-      kind: 'mux',
-      videoUrl: h264Mp4Videos[0].url,
-      audioUrl: anyAudio.url,
-      videoNeedsTranscode: false,
-      audioNeedsTranscode: !aacAudio,
-    };
-  }
-
-  // Fallback 1: progressive combined MP4 stream (video + audio already muxed)
-  const progressiveMp4 = formatStreams
-    .filter((f) => f.url && (f.type || '').toLowerCase().includes('video/mp4'))
-    .sort((a, b) => scoreVideo(b) - scoreVideo(a))[0];
-
-  if (progressiveMp4?.url) {
-    return {
-      kind: 'single',
-      videoUrl: progressiveMp4.url,
-      videoNeedsTranscode: false,
-      audioNeedsTranscode: false,
-    };
-  }
-
-  // Fallback 2: any adaptive video (e.g. VP9/AV1) + any adaptive audio -> transcode into H.264 + AAC MP4
-  const anyVideo = videoFormats.sort((a, b) => scoreVideo(b) - scoreVideo(a))[0];
-  if (anyVideo?.url && anyAudio?.url) {
-    const isMp4 = (anyVideo.type || '').toLowerCase().includes('video/mp4');
-    return {
-      kind: 'mux',
-      videoUrl: anyVideo.url,
-      audioUrl: anyAudio.url,
-      videoNeedsTranscode: !isMp4,
-      audioNeedsTranscode: !aacAudio,
-    };
-  }
-
-  return null;
-}
-
 function buildHttpInputArgs(url: string, trim: TrimTimeRange | null): string[] {
   const args = [
     '-user_agent', BROWSER_USER_AGENT,
@@ -572,17 +417,13 @@ function runFfmpegJob(
   });
 }
 
-async function downloadStreamsWithFfmpeg(
-  video: ResolvedInvidiousVideo,
+async function stageSelectedStreamsWithFfmpeg(
+  title: string,
+  selected: SelectedYouTubeStreams,
   mode: DownloadMode,
   trim: TrimTimeRange | null,
   options?: { signal?: AbortSignal }
 ): Promise<StagedDownloadResult> {
-  const selected = selectYouTubeStreams(video.adaptiveFormats, video.formatStreams, mode);
-  if (!selected) {
-    throw new Error('No compatible YouTube media streams were available for this format.');
-  }
-
   fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
   const jobId = crypto.randomUUID();
   const ext = mode === 'audio' ? 'mp3' : 'mp4';
@@ -636,7 +477,7 @@ async function downloadStreamsWithFfmpeg(
 
   await runFfmpegJob(ffmpegArgs, outPath, { signal: options?.signal });
 
-  const safeTitle = toSafeTitle(video.title);
+  const safeTitle = toSafeTitle(title);
   const filename = trim
     ? `${safeTitle}_clip_${formatSecondsForFilename(trim.startSeconds)}-${formatSecondsForFilename(trim.endSeconds)}.${ext}`
     : `${safeTitle}.${ext}`;
@@ -656,6 +497,60 @@ async function downloadStreamsWithFfmpeg(
     contentType: ext === 'mp3' ? 'audio/mpeg' : 'video/mp4',
     cleanup,
   };
+}
+
+async function downloadStreamsWithFfmpeg(
+  video: ResolvedInvidiousVideo,
+  mode: DownloadMode,
+  trim: TrimTimeRange | null,
+  options?: { signal?: AbortSignal }
+): Promise<StagedDownloadResult> {
+  const selected = selectYouTubeStreams(video.adaptiveFormats, video.formatStreams, mode);
+  if (!selected) {
+    throw new Error('No compatible YouTube media streams were available for this format.');
+  }
+  return stageSelectedStreamsWithFfmpeg(video.title, selected, mode, trim, options);
+}
+
+/**
+ * Muxes, converts, or trims YouTube CDN streams that were pre-resolved by the user's browser.
+ * Strictly validates every stream URL against *.googlevideo.com/videoplayback (SSRF guard).
+ */
+export async function stageYouTubeFromResolvedStreams(
+  resolved: { title?: string; selected: SelectedYouTubeStreams },
+  mode: DownloadMode,
+  trim: TrimTimeRange | null,
+  options?: { signal?: AbortSignal }
+): Promise<StagedDownloadResult> {
+  const { selected } = resolved;
+  const videoOk = selected.videoUrl === undefined || isAllowedYouTubeStreamUrl(selected.videoUrl);
+  const audioOk = selected.audioUrl === undefined || isAllowedYouTubeStreamUrl(selected.audioUrl);
+
+  if (!videoOk || !audioOk) {
+    throw new Error('Rejected non-GoogleVideo stream URL.');
+  }
+  if (selected.kind === 'mux' && (!selected.videoUrl || !selected.audioUrl)) {
+    throw new Error('Both videoUrl and audioUrl are required for muxed YouTube streams.');
+  }
+  if (selected.kind === 'single' && !selected.videoUrl) {
+    throw new Error('videoUrl is required for single YouTube stream.');
+  }
+  if (selected.kind === 'audio' && !selected.audioUrl) {
+    throw new Error('audioUrl is required for audio YouTube stream.');
+  }
+
+  const started = Date.now();
+  const res = await stageSelectedStreamsWithFfmpeg(
+    resolved.title || 'zeon_media',
+    selected,
+    mode,
+    trim,
+    options
+  );
+  console.info(
+    `[youtube-resolved] download ok (${mode}, ${selected.kind}, ${res.size}B, ${Date.now() - started}ms)`
+  );
+  return res;
 }
 
 /**
