@@ -37,6 +37,7 @@ import {
 } from '@/modules/public-downloader/time';
 import { isLikelyPrivateMediaUrl } from '@/modules/public-downloader/privacy-detector';
 import {
+  fetchTrackBlobWithProgress,
   ResolvedBrowserYouTubeData,
   resolveYouTubeInBrowser,
   selectYouTubeStreams,
@@ -369,8 +370,8 @@ export function CentralCommandCard() {
     try {
       let response: Response;
 
-      // For YouTube, send browser-resolved GoogleVideo stream URLs via POST /api/download so
-      // server-side FFmpeg can mux/trim/convert even when the host IP is blocked from youtube.com.
+      // For YouTube, fetch CORS-enabled video/audio tracks directly in the browser (using the user's IP)
+      // and send them to local-only POST /api/youtube-mux for instant FFmpeg muxing, MP3 conversion, or trimming.
       if (platform.platform === 'youtube') {
         const trimmedUrl = url.trim();
         let resolved =
@@ -395,25 +396,87 @@ export function CentralCommandCard() {
             : `${resolvedCleanTitle}.${ext}`;
         }
 
-        if (selected) {
-          response = await fetch('/api/download', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              url: trimmedUrl,
-              mode,
-              startTime: isTrimEnabled ? startInput.trim() : undefined,
-              endTime: isTrimEnabled ? endInput.trim() : undefined,
-              resolvedStreams: {
-                title: resolved?.info.title || probeResult?.title,
-                ...selected,
-              },
-            }),
-            signal: abortController.signal,
-          });
-        } else {
-          response = await fetch(downloadUrl, { signal: abortController.signal });
+        let muxResponse: Response | null = null;
+        if (resolved?.isCorsProxied && selected) {
+          try {
+            if (progressTimerRef.current) {
+              clearInterval(progressTimerRef.current);
+              progressTimerRef.current = null;
+            }
+            setDownloadStatusText(
+              mode === 'audio' ? 'Downloading YouTube audio track...' : 'Downloading YouTube video & audio...'
+            );
+            setDownloadDetailText('Direct browser transfer...');
+            setDownloadProgress(12);
+
+            let vidLoaded = 0;
+            let vidTotal = 0;
+            let audLoaded = 0;
+            let audTotal = 0;
+            const reportFetchProgress = () => {
+              const loaded = vidLoaded + audLoaded;
+              const total = vidTotal + audTotal;
+              const mbLoaded = (loaded / (1024 * 1024)).toFixed(1);
+              if (total > 0) {
+                const mbTotal = (total / (1024 * 1024)).toFixed(1);
+                setDownloadSpeedOrSize(`${mbLoaded} MB / ${mbTotal} MB`);
+                setDownloadProgress(Math.min(72, 12 + Math.round((loaded / total) * 60)));
+              } else {
+                setDownloadSpeedOrSize(`${mbLoaded} MB fetched`);
+              }
+            };
+
+            const [videoBlob, audioBlob] = await Promise.all([
+              selected.videoUrl
+                ? fetchTrackBlobWithProgress(selected.videoUrl, abortController.signal, (l, t) => {
+                    vidLoaded = l;
+                    vidTotal = t;
+                    reportFetchProgress();
+                  })
+                : Promise.resolve(null),
+              selected.audioUrl
+                ? fetchTrackBlobWithProgress(selected.audioUrl, abortController.signal, (l, t) => {
+                    audLoaded = l;
+                    audTotal = t;
+                    reportFetchProgress();
+                  })
+                : Promise.resolve(null),
+            ]);
+
+            setDownloadProgress(76);
+            setDownloadStatusText(
+              isTrimEnabled
+                ? 'Trimming & encoding clip...'
+                : mode === 'audio'
+                ? 'Converting to highest-bitrate MP3...'
+                : 'Muxing H.264 + AAC into MP4...'
+            );
+            setDownloadDetailText('Finalizing container with faststart...');
+
+            const form = new FormData();
+            form.append('mode', mode);
+            form.append('title', resolved.info.title || probeResult?.title || 'zeon_media');
+            if (selected.videoNeedsTranscode) form.append('videoNeedsTranscode', '1');
+            if (selected.audioNeedsTranscode) form.append('audioNeedsTranscode', '1');
+            if (isTrimEnabled) {
+              form.append('startTime', startInput.trim());
+              form.append('endTime', endInput.trim());
+            }
+            if (videoBlob) form.append('video', videoBlob, 'video.mp4');
+            if (audioBlob) form.append('audio', audioBlob, 'audio.m4a');
+
+            muxResponse = await fetch('/api/youtube-mux', {
+              method: 'POST',
+              body: form,
+              signal: abortController.signal,
+            });
+          } catch (browserTrackErr) {
+            if (abortController.signal.aborted) throw browserTrackErr;
+            console.warn('Browser-side YouTube track fetch failed, falling back to server download:', browserTrackErr);
+          }
         }
+
+        response = muxResponse ?? (await fetch(downloadUrl, { signal: abortController.signal }));
       } else {
         response = await fetch(downloadUrl, {
           signal: abortController.signal,

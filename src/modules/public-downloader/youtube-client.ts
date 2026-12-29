@@ -20,6 +20,7 @@ export interface InvidiousFormat {
   qualityLabel?: string;
   resolution?: string;
   bitrate?: string | number;
+  clen?: string | number;
   audioChannels?: number;
   fps?: number;
 }
@@ -46,6 +47,8 @@ export interface SelectedYouTubeStreams {
 export interface ResolvedBrowserYouTubeData {
   url: string;
   videoId: string;
+  instance: string;
+  isCorsProxied: boolean;
   info: MediaInfoResult;
   adaptiveFormats: InvidiousFormat[];
   formatStreams: InvidiousFormat[];
@@ -136,10 +139,17 @@ function parseBitrate(fmt: InvidiousFormat): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+function parseContentLength(fmt: InvidiousFormat): number {
+  const n = Number(fmt.clen);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+const MAX_BROWSER_TRACK_BYTES = 180 * 1024 * 1024; // Keep single video track comfortably under 250 MB mux cap
+
 /**
  * Selects the optimal video/audio stream pair from Invidious formats:
  * - Audio mode: highest-bitrate AAC/Opus audio stream.
- * - Video mode: prefers highest-resolution H.264 MP4 (up to 1080p) + highest-bitrate AAC M4A
+ * - Video mode: prefers highest-resolution H.264 MP4 (up to 1080p, <= 180 MB) + highest-bitrate AAC M4A
  *   for fast zero-reencode MP4 muxing with universal playback compatibility.
  */
 export function selectYouTubeStreams(
@@ -167,7 +177,9 @@ export function selectYouTubeStreams(
   const scoreVideo = (f: InvidiousFormat) => {
     const h = parseQualityHeight(f);
     const cappedH = h > 1080 ? 1080 - (h - 1080) * 0.01 : h;
-    return cappedH * 1_000_000_000 + parseBitrate(f);
+    const clen = parseContentLength(f);
+    const sizePenalty = clen > MAX_BROWSER_TRACK_BYTES ? -1_000_000_000_000 : 0;
+    return sizePenalty + cappedH * 1_000_000_000 + parseBitrate(f);
   };
 
   const h264Mp4Videos = videoFormats
@@ -271,9 +283,31 @@ async function getBrowserInvidiousInstances(signal?: AbortSignal): Promise<strin
   return ordered;
 }
 
+function resolveBrowserStreamUrl(instanceOrigin: string, rawUrl?: string): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith('/')) {
+    return `${instanceOrigin}${trimmed}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.origin === instanceOrigin && parsed.pathname.includes('videoplayback')) {
+      return parsed.toString();
+    }
+    if (isAllowedYouTubeStreamUrl(trimmed)) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Resolves YouTube metadata + direct GoogleVideo CDN stream URLs directly from the user's browser
- * via CORS-enabled public Invidious instances (bypasses server datacenter IP firewalls).
+ * Resolves YouTube metadata + CORS-accessible proxied (?local=true) media stream URLs directly
+ * from the user's browser via public Invidious instances so neither metadata nor stream fetching
+ * depends on Render's datacenter IP.
  */
 export async function resolveYouTubeInBrowser(
   url: string,
@@ -289,10 +323,10 @@ export async function resolveYouTubeInBrowser(
     const controller = new AbortController();
     const onAbort = () => controller.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), 7000);
+    const timer = setTimeout(() => controller.abort(), 8000);
 
     try {
-      const res = await fetch(`${instance}/api/v1/videos/${encodeURIComponent(videoId)}`, {
+      const res = await fetch(`${instance}/api/v1/videos/${encodeURIComponent(videoId)}?local=true`, {
         signal: controller.signal,
       });
       const data = (await res.json().catch(() => null)) as InvidiousVideoResponse | null;
@@ -301,6 +335,8 @@ export async function resolveYouTubeInBrowser(
         return {
           url,
           videoId,
+          instance,
+          isCorsProxied: true,
           info: {
             success: false,
             status: 'PRIVATE-RESTRICTED',
@@ -317,8 +353,12 @@ export async function resolveYouTubeInBrowser(
 
       if (!res.ok || !data?.title) continue;
 
-      const adaptiveFormats = (data.adaptiveFormats || []).filter((f) => isAllowedYouTubeStreamUrl(f.url));
-      const formatStreams = (data.formatStreams || []).filter((f) => isAllowedYouTubeStreamUrl(f.url));
+      const adaptiveFormats = (data.adaptiveFormats || [])
+        .map((f) => ({ ...f, url: resolveBrowserStreamUrl(instance, f.url) || undefined }))
+        .filter((f) => !!f.url);
+      const formatStreams = (data.formatStreams || [])
+        .map((f) => ({ ...f, url: resolveBrowserStreamUrl(instance, f.url) || undefined }))
+        .filter((f) => !!f.url);
       if (adaptiveFormats.length === 0 && formatStreams.length === 0) continue;
 
       const duration =
@@ -326,10 +366,16 @@ export async function resolveYouTubeInBrowser(
           ? Math.round(data.lengthSeconds)
           : undefined;
 
+      const hasProxiedStreams = [...adaptiveFormats, ...formatStreams].some(
+        (f) => f.url?.startsWith(instance)
+      );
+
       lastWorkingBrowserInstance = instance;
       return {
         url,
         videoId,
+        instance,
+        isCorsProxied: hasProxiedStreams,
         info: {
           success: true,
           title: data.title,
@@ -351,4 +397,43 @@ export async function resolveYouTubeInBrowser(
   }
 
   return null;
+}
+
+/**
+ * Downloads a CORS-enabled media track in the browser with live byte-level progress callbacks.
+ */
+export async function fetchTrackBlobWithProgress(
+  trackUrl: string,
+  signal: AbortSignal,
+  onProgress?: (loadedBytes: number, totalBytes: number) => void
+): Promise<Blob> {
+  const res = await fetch(trackUrl, { signal });
+  if (!res.ok) {
+    throw new Error(`Stream fetch failed (HTTP ${res.status})`);
+  }
+
+  const contentType = res.headers.get('content-type') || 'application/octet-stream';
+  const totalBytes = parseInt(res.headers.get('content-length') || '0', 10) || 0;
+
+  if (!res.body) {
+    const blob = await res.blob();
+    onProgress?.(blob.size, totalBytes || blob.size);
+    return blob;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loaded += value.length;
+      onProgress?.(loaded, totalBytes);
+    }
+  }
+
+  return new Blob(chunks as BlobPart[], { type: contentType });
 }
