@@ -41,6 +41,7 @@ COPY . .
 
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
+    NODE_OPTIONS="--dns-result-order=ipv4first --use-openssl-ca" \
     HOSTNAME="0.0.0.0" \
     PORT=3000 \
     YT_DLP_PATH=/usr/local/bin/yt-dlp \

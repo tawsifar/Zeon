@@ -1,4 +1,6 @@
 import { spawn } from 'child_process';
+import http from 'http';
+import https from 'https';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
@@ -138,6 +140,94 @@ function resolveStreamUrl(instanceOrigin: string, rawUrl?: string): string | nul
   return null;
 }
 
+function formatNetworkError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const withCode = err as Error & { code?: string; cause?: Error & { code?: string } };
+  const parts = [withCode.message];
+  if (withCode.code) parts.push(`code=${withCode.code}`);
+  if (withCode.cause) {
+    parts.push(`cause=${withCode.cause.code || withCode.cause.message || String(withCode.cause)}`);
+  }
+  return parts.join(' ');
+}
+
+/**
+ * IPv4-forced HTTP(S) GET helper (avoids Node Undici IPv6 AAAA ENETUNREACH failures on IPv4-only
+ * Docker/Render containers) with explicit timeout, AbortSignal, redirect handling, and detailed error codes.
+ */
+function httpGetText(
+  rawUrl: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  redirectsLeft = 3
+): Promise<{ status: number; body: string }> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error('Download request was cancelled.'));
+  }
+
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(rawUrl);
+    const transport = parsed.protocol === 'http:' ? http : https;
+    let settled = false;
+
+    const finish = (err?: Error, result?: { status: number; body: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (err) reject(err);
+      else resolve(result!);
+    };
+
+    const req = transport.get(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'http:' ? 80 : 443),
+        path: `${parsed.pathname}${parsed.search}`,
+        family: 4,
+        headers: {
+          'User-Agent': BROWSER_USER_AGENT,
+          Accept: 'application/json',
+          'Accept-Encoding': 'identity',
+        },
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        const location = res.headers.location;
+        if (location && [301, 302, 303, 307, 308].includes(status) && redirectsLeft > 0) {
+          res.resume();
+          const nextUrl = new URL(location, parsed).toString();
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          settled = true;
+          httpGetText(nextUrl, timeoutMs, signal, redirectsLeft - 1).then(resolve, reject);
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          finish(undefined, { status, body: Buffer.concat(chunks).toString('utf8') });
+        });
+        res.on('error', (err) => finish(new Error(formatNetworkError(err))));
+      }
+    );
+
+    const onAbort = () => {
+      req.destroy();
+      finish(new Error('Download request was cancelled.'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish(new Error(`Request timed out after ${timeoutMs}ms (${parsed.hostname})`));
+    }, timeoutMs);
+
+    req.on('error', (err) => finish(new Error(formatNetworkError(err))));
+  });
+}
+
 /**
  * Discovers public API-enabled HTTPS Invidious instances dynamically (cached 10 min),
  * honoring optional INVIDIOUS_INSTANCES env override and verified seed fallbacks.
@@ -155,29 +245,16 @@ export async function getInvidiousInstances(signal?: AbortSignal): Promise<strin
     discovered = cachedInstances.urls;
   } else {
     try {
-      const controller = new AbortController();
-      const onAbort = () => controller.abort();
-      signal?.addEventListener('abort', onAbort, { once: true });
-      const timer = setTimeout(() => controller.abort(), 5000);
-      try {
-        const res = await fetch(INVIDIOUS_REGISTRY_URL, {
-          headers: { 'User-Agent': BROWSER_USER_AGENT, Accept: 'application/json' },
-          signal: controller.signal,
-          cache: 'no-store',
-        });
-        if (res.ok) {
-          const data = (await res.json()) as Array<[string, { api?: boolean; type?: string; uri?: string }]>;
-          if (Array.isArray(data)) {
-            discovered = data
-              .filter((entry) => entry?.[1]?.type === 'https' && entry?.[1]?.api === true && entry?.[1]?.uri)
-              .map((entry) => normalizeInstanceUrl(entry[1].uri!))
-              .filter((u): u is string => !!u);
-            cachedInstances = { urls: discovered, expiresAt: now + REGISTRY_CACHE_TTL_MS };
-          }
+      const res = await httpGetText(INVIDIOUS_REGISTRY_URL, 5000, signal);
+      if (res.status >= 200 && res.status < 300) {
+        const data = JSON.parse(res.body) as Array<[string, { api?: boolean; type?: string; uri?: string }]>;
+        if (Array.isArray(data)) {
+          discovered = data
+            .filter((entry) => entry?.[1]?.type === 'https' && entry?.[1]?.api === true && entry?.[1]?.uri)
+            .map((entry) => normalizeInstanceUrl(entry[1].uri!))
+            .filter((u): u is string => !!u);
+          cachedInstances = { urls: discovered, expiresAt: now + REGISTRY_CACHE_TTL_MS };
         }
-      } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onAbort);
       }
     } catch {
       // Fall back to configured/default seed instances
@@ -223,74 +300,57 @@ async function fetchFromInvidiousInstance(
   signal?: AbortSignal
 ): Promise<ResolvedInvidiousVideo> {
   const endpoint = `${instance}/api/v1/videos/${encodeURIComponent(videoId)}${localProxy ? '?local=true' : ''}`;
-  const controller = new AbortController();
-  const onAbort = () => controller.abort();
-  signal?.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const res = await httpGetText(endpoint, timeoutMs, signal);
+  const bodyText = res.body;
 
+  let data: InvidiousVideoResponse | null = null;
   try {
-    const res = await fetch(endpoint, {
-      headers: {
-        'User-Agent': BROWSER_USER_AGENT,
-        Accept: 'application/json',
-      },
-      signal: controller.signal,
-      cache: 'no-store',
-    });
-
-    const bodyText = await res.text();
-    let data: InvidiousVideoResponse | null = null;
-    try {
-      data = JSON.parse(bodyText) as InvidiousVideoResponse;
-    } catch {
-      // Non-JSON HTML error page
-    }
-
-    if (data?.error) {
-      if (isPrivacyOrLoginError(data.error, 'YouTube')) {
-        throw new PrivateYouTubeError(PRIVATE_MESSAGE);
-      }
-      throw new Error(`Invidious (${instance}) returned error: ${data.error}`);
-    }
-
-    if (!res.ok || !data || !data.title) {
-      throw new Error(`Invidious (${instance}) failed with HTTP ${res.status}`);
-    }
-
-    const adaptiveFormats = (data.adaptiveFormats || [])
-      .map((f) => ({ ...f, url: resolveStreamUrl(instance, f.url) || undefined }))
-      .filter((f) => !!f.url);
-    const formatStreams = (data.formatStreams || [])
-      .map((f) => ({ ...f, url: resolveStreamUrl(instance, f.url) || undefined }))
-      .filter((f) => !!f.url);
-
-    if (adaptiveFormats.length === 0 && formatStreams.length === 0) {
-      throw new Error(`Invidious (${instance}) returned no downloadable streams`);
-    }
-
-    const duration =
-      typeof data.lengthSeconds === 'number' && data.lengthSeconds > 0
-        ? Math.round(data.lengthSeconds)
-        : undefined;
-
-    // Standard YouTube thumbnail URL works reliably without hotlinking an Invidious proxy.
-    const thumbnail = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
-
-    lastWorkingInstance = instance;
-    return {
-      instance,
-      videoId,
-      title: data.title,
-      duration,
-      uploader: data.author || undefined,
-      thumbnail,
-      adaptiveFormats,
-      formatStreams,
-    };
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', onAbort);
+    data = JSON.parse(bodyText) as InvidiousVideoResponse;
+  } catch {
+    // Non-JSON HTML error page
   }
+
+  if (data?.error) {
+    if (isPrivacyOrLoginError(data.error, 'YouTube')) {
+      throw new PrivateYouTubeError(PRIVATE_MESSAGE);
+    }
+    throw new Error(`Invidious (${instance}) returned error: ${data.error}`);
+  }
+
+  if (res.status < 200 || res.status >= 300 || !data || !data.title) {
+    throw new Error(`Invidious (${instance}) failed with HTTP ${res.status}`);
+  }
+
+  const adaptiveFormats = (data.adaptiveFormats || [])
+    .map((f) => ({ ...f, url: resolveStreamUrl(instance, f.url) || undefined }))
+    .filter((f) => !!f.url);
+  const formatStreams = (data.formatStreams || [])
+    .map((f) => ({ ...f, url: resolveStreamUrl(instance, f.url) || undefined }))
+    .filter((f) => !!f.url);
+
+  if (adaptiveFormats.length === 0 && formatStreams.length === 0) {
+    throw new Error(`Invidious (${instance}) returned no downloadable streams`);
+  }
+
+  const duration =
+    typeof data.lengthSeconds === 'number' && data.lengthSeconds > 0
+      ? Math.round(data.lengthSeconds)
+      : undefined;
+
+  // Standard YouTube thumbnail URL works reliably without hotlinking an Invidious proxy.
+  const thumbnail = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+  lastWorkingInstance = instance;
+  return {
+    instance,
+    videoId,
+    title: data.title,
+    duration,
+    uploader: data.author || undefined,
+    thumbnail,
+    adaptiveFormats,
+    formatStreams,
+  };
 }
 
 async function fetchYouTubeFromInvidious(
