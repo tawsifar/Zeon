@@ -410,9 +410,9 @@ export function CentralCommandCard() {
             setDownloadProgress(12);
 
             let vidLoaded = 0;
-            let vidTotal = 0;
+            let vidTotal = selected.videoBytes || 0;
             let audLoaded = 0;
-            let audTotal = 0;
+            let audTotal = selected.audioBytes || 0;
             const reportFetchProgress = () => {
               const loaded = vidLoaded + audLoaded;
               const total = vidTotal + audTotal;
@@ -428,18 +428,28 @@ export function CentralCommandCard() {
 
             const [videoBlob, audioBlob] = await Promise.all([
               selected.videoUrl
-                ? fetchTrackBlobWithProgress(selected.videoUrl, abortController.signal, (l, t) => {
-                    vidLoaded = l;
-                    vidTotal = t;
-                    reportFetchProgress();
-                  })
+                ? fetchTrackBlobWithProgress(
+                    selected.videoUrl,
+                    abortController.signal,
+                    (l, t) => {
+                      vidLoaded = l;
+                      if (t > 0) vidTotal = t;
+                      reportFetchProgress();
+                    },
+                    selected.videoBytes
+                  )
                 : Promise.resolve(null),
               selected.audioUrl
-                ? fetchTrackBlobWithProgress(selected.audioUrl, abortController.signal, (l, t) => {
-                    audLoaded = l;
-                    audTotal = t;
-                    reportFetchProgress();
-                  })
+                ? fetchTrackBlobWithProgress(
+                    selected.audioUrl,
+                    abortController.signal,
+                    (l, t) => {
+                      audLoaded = l;
+                      if (t > 0) audTotal = t;
+                      reportFetchProgress();
+                    },
+                    selected.audioBytes
+                  )
                 : Promise.resolve(null),
             ]);
 

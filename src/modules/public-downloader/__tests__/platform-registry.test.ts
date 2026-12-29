@@ -1,6 +1,7 @@
 import { detectPlatform, isValidMediaUrl, getPlatformExtractorArgs } from '../platform-registry';
 import { getBaseYtDlpArgs, isRetryableYouTubeClientError } from '../server/executor';
 import { extractYouTubeVideoId, isAllowedYouTubeStreamUrl, selectYouTubeStreams } from '../server/youtube-downloader';
+import { buildRangedTrackUrl } from '../youtube-client';
 import { isTeraBoxUrl, extractTeraBoxKey, getTeraBoxFallback, resolveTeraBox } from '../terabox-adapter';
 
 function assert(condition: boolean, message: string) {
@@ -150,22 +151,35 @@ async function runTests() {
   assert(extractYouTubeVideoId('https://vimeo.com/76979871') === null, 'Non-YouTube URL returns null video ID');
 
   const sampleAdaptive = [
-    { itag: '136', url: 'https://cdn.example/720.mp4', type: 'video/mp4; codecs="avc1.4D401F"', qualityLabel: '720p', bitrate: '1058310' },
-    { itag: '137', url: 'https://cdn.example/1080.mp4', type: 'video/mp4; codecs="avc1.640028"', qualityLabel: '1080p', bitrate: '4334157' },
-    { itag: '401', url: 'https://cdn.example/2160.mp4', type: 'video/mp4; codecs="av01.0.12M.08"', qualityLabel: '2160p', bitrate: '17400774' },
-    { itag: '139', url: 'https://cdn.example/49k.m4a', type: 'audio/mp4; codecs="mp4a.40.5"', bitrate: '50152' },
-    { itag: '140', url: 'https://cdn.example/128k.m4a', type: 'audio/mp4; codecs="mp4a.40.2"', bitrate: '130677' },
-    { itag: '251', url: 'https://cdn.example/opus.webm', type: 'audio/webm; codecs="opus"', bitrate: '136544' },
+    { itag: '136', url: 'https://cdn.example/720.mp4', type: 'video/mp4; codecs="avc1.4D401F"', qualityLabel: '720p', bitrate: '1058310', clen: '1234567' },
+    { itag: '137', url: 'https://cdn.example/1080.mp4', type: 'video/mp4; codecs="avc1.640028"', qualityLabel: '1080p', bitrate: '4334157', clen: '8844221' },
+    { itag: '401', url: 'https://cdn.example/2160.mp4', type: 'video/mp4; codecs="av01.0.12M.08"', qualityLabel: '2160p', bitrate: '17400774', clen: '35000000' },
+    { itag: '139', url: 'https://cdn.example/49k.m4a', type: 'audio/mp4; codecs="mp4a.40.5"', bitrate: '50152', clen: '120000' },
+    { itag: '140', url: 'https://cdn.example/128k.m4a', type: 'audio/mp4; codecs="mp4a.40.2"', bitrate: '130677', clen: '309288' },
+    { itag: '251', url: 'https://cdn.example/opus.webm', type: 'audio/webm; codecs="opus"', bitrate: '136544', clen: '320000' },
   ];
   const videoSel = selectYouTubeStreams(sampleAdaptive, [], 'video');
   assert(videoSel?.kind === 'mux' && videoSel.videoUrl === 'https://cdn.example/1080.mp4' && videoSel.audioUrl === 'https://cdn.example/128k.m4a', 'Video selector picks 1080p H.264 + highest AAC M4A');
+  assert(videoSel?.videoBytes === 8844221 && videoSel?.audioBytes === 309288, 'Video selector propagates videoBytes and audioBytes from clen');
   assert(videoSel?.videoNeedsTranscode === false && videoSel?.audioNeedsTranscode === false, 'H.264 + AAC requires zero transcode');
 
   const audioSel = selectYouTubeStreams(sampleAdaptive, [], 'audio');
-  assert(audioSel?.kind === 'audio' && audioSel.audioUrl === 'https://cdn.example/128k.m4a', 'Audio selector picks highest-bitrate M4A');
+  assert(audioSel?.kind === 'audio' && audioSel.audioUrl === 'https://cdn.example/128k.m4a' && audioSel.audioBytes === 309288, 'Audio selector picks highest-bitrate M4A with audioBytes');
 
-  const progressiveSel = selectYouTubeStreams([], [{ itag: '18', url: 'https://cdn.example/360.mp4', type: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', qualityLabel: '360p', bitrate: '500000' }], 'video');
-  assert(progressiveSel?.kind === 'single' && progressiveSel.videoUrl === 'https://cdn.example/360.mp4', 'Progressive MP4 fallback works when adaptiveFormats is empty');
+  const progressiveSel = selectYouTubeStreams([], [{ itag: '18', url: 'https://cdn.example/360.mp4', type: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', qualityLabel: '360p', bitrate: '500000', clen: '433081' }], 'video');
+  assert(progressiveSel?.kind === 'single' && progressiveSel.videoUrl === 'https://cdn.example/360.mp4' && progressiveSel.videoBytes === 433081, 'Progressive MP4 fallback works with videoBytes when adaptiveFormats is empty');
+
+  // Ranged query builder preserves signed query params verbatim and replaces existing range=
+  assert(
+    buildRangedTrackUrl('https://yt.example/videoplayback?sparams=expire,ei&clen=433081', 0, 433080) ===
+      'https://yt.example/videoplayback?sparams=expire,ei&clen=433081&range=0-433080',
+    'buildRangedTrackUrl appends &range= without re-encoding commas in sparams'
+  );
+  assert(
+    buildRangedTrackUrl('https://yt.example/videoplayback?range=0-99&itag=137&xrange=1', 100, 199) ===
+      'https://yt.example/videoplayback?itag=137&xrange=1&range=100-199',
+    'buildRangedTrackUrl replaces existing range= while preserving xrange='
+  );
 
   // Strict SSRF guard for client-resolved YouTube stream URLs
   assert(isAllowedYouTubeStreamUrl('https://rr1---sn-qja5m5-59.googlevideo.com/videoplayback?itag=137&sig=abc'), 'Official GoogleVideo HTTPS /videoplayback allowed');

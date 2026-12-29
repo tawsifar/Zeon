@@ -40,6 +40,8 @@ export interface SelectedYouTubeStreams {
   kind: 'mux' | 'single' | 'audio';
   videoUrl?: string;
   audioUrl?: string;
+  videoBytes?: number;
+  audioBytes?: number;
   videoNeedsTranscode?: boolean;
   audioNeedsTranscode?: boolean;
 }
@@ -167,7 +169,11 @@ export function selectYouTubeStreams(
       audioFormats[0] ||
       formatStreams.find((f) => !!f.url);
     if (!preferredAudio?.url) return null;
-    return { kind: 'audio', audioUrl: preferredAudio.url };
+    return {
+      kind: 'audio',
+      audioUrl: preferredAudio.url,
+      audioBytes: parseContentLength(preferredAudio) || undefined,
+    };
   }
 
   const videoFormats = adaptiveFormats.filter(
@@ -197,6 +203,8 @@ export function selectYouTubeStreams(
       kind: 'mux',
       videoUrl: h264Mp4Videos[0].url,
       audioUrl: anyAudio.url,
+      videoBytes: parseContentLength(h264Mp4Videos[0]) || undefined,
+      audioBytes: parseContentLength(anyAudio) || undefined,
       videoNeedsTranscode: false,
       audioNeedsTranscode: !aacAudio,
     };
@@ -210,6 +218,7 @@ export function selectYouTubeStreams(
     return {
       kind: 'single',
       videoUrl: progressiveMp4.url,
+      videoBytes: parseContentLength(progressiveMp4) || undefined,
       videoNeedsTranscode: false,
       audioNeedsTranscode: false,
     };
@@ -222,6 +231,8 @@ export function selectYouTubeStreams(
       kind: 'mux',
       videoUrl: anyVideo.url,
       audioUrl: anyAudio.url,
+      videoBytes: parseContentLength(anyVideo) || undefined,
+      audioBytes: parseContentLength(anyAudio) || undefined,
       videoNeedsTranscode: !isMp4,
       audioNeedsTranscode: !aacAudio,
     };
@@ -399,41 +410,265 @@ export async function resolveYouTubeInBrowser(
   return null;
 }
 
+const TRACK_CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB chunks via &range=start-end
+const TRACK_CHUNK_IDLE_TIMEOUT_MS = 20_000;
+const TRACK_CHUNK_MAX_RETRIES = 2;
+const TRACK_MAX_CHUNKS = 200;
+
 /**
- * Downloads a CORS-enabled media track in the browser with live byte-level progress callbacks.
+ * Appends or replaces the YouTube/Invidious `range=start-end` query parameter
+ * without re-encoding other signed query parameters.
+ */
+export function buildRangedTrackUrl(trackUrl: string, start: number, end: number): string {
+  const qIndex = trackUrl.indexOf('?');
+  if (qIndex === -1) {
+    return `${trackUrl}?range=${start}-${end}`;
+  }
+  const base = trackUrl.slice(0, qIndex);
+  const query = trackUrl.slice(qIndex + 1);
+  const keptParams = query
+    .split('&')
+    .filter((part) => part.length > 0 && !/^range=/i.test(part));
+  keptParams.push(`range=${start}-${end}`);
+  return `${base}?${keptParams.join('&')}`;
+}
+
+function extractClenFromUrl(trackUrl: string): number {
+  try {
+    const parsed = new URL(trackUrl);
+    const n = Number(parsed.searchParams.get('clen'));
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function parseContentRangeTotal(headerValue: string | null): number {
+  if (!headerValue) return 0;
+  const match = headerValue.match(/\/(\d+)\s*$/);
+  if (!match) return 0;
+  const n = Number(match[1]);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+interface FetchedChunk {
+  parts: Uint8Array[];
+  bytes: number;
+  contentType: string | null;
+  contentRangeTotal: number;
+  rangeExhausted: boolean;
+}
+
+async function fetchSingleRangeChunk(
+  chunkUrl: string,
+  signal: AbortSignal,
+  onChunkProgress: (chunkLoaded: number) => void
+): Promise<FetchedChunk> {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onParentAbort = () => controller.abort();
+  signal.addEventListener('abort', onParentAbort, { once: true });
+
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, TRACK_CHUNK_IDLE_TIMEOUT_MS);
+  };
+
+  resetIdleTimer();
+  try {
+    const res = await fetch(chunkUrl, { signal: controller.signal });
+
+    if (res.status === 416) {
+      return {
+        parts: [],
+        bytes: 0,
+        contentType: null,
+        contentRangeTotal: 0,
+        rangeExhausted: true,
+      };
+    }
+
+    if (!res.ok) {
+      throw new Error(`Stream fetch failed (HTTP ${res.status})`);
+    }
+
+    const contentType = res.headers.get('content-type');
+    const contentRangeTotal = parseContentRangeTotal(res.headers.get('content-range'));
+    const contentEncoding = res.headers.get('content-encoding');
+    const expectedChunkLen = parseInt(res.headers.get('content-length') || '0', 10) || 0;
+
+    if (!res.body) {
+      const buf = new Uint8Array(await res.arrayBuffer());
+      resetIdleTimer();
+      onChunkProgress(buf.length);
+      return {
+        parts: buf.length > 0 ? [buf] : [],
+        bytes: buf.length,
+        contentType,
+        contentRangeTotal,
+        rangeExhausted: false,
+      };
+    }
+
+    const reader = res.body.getReader();
+    const parts: Uint8Array[] = [];
+    let chunkLoaded = 0;
+
+    while (true) {
+      resetIdleTimer();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.length > 0) {
+        parts.push(value);
+        chunkLoaded += value.length;
+        onChunkProgress(chunkLoaded);
+      }
+    }
+
+    if (!contentEncoding && expectedChunkLen > 0 && chunkLoaded < expectedChunkLen) {
+      throw new Error(`Stream chunk truncated (${chunkLoaded}/${expectedChunkLen} bytes)`);
+    }
+
+    return {
+      parts,
+      bytes: chunkLoaded,
+      contentType,
+      contentRangeTotal,
+      rangeExhausted: false,
+    };
+  } catch (err) {
+    if (timedOut && !signal.aborted) {
+      throw new Error('Stream chunk stalled and timed out');
+    }
+    throw err;
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    signal.removeEventListener('abort', onParentAbort);
+  }
+}
+
+/**
+ * Downloads a CORS-enabled media track in the browser using `&range=start-end` 4 MB chunks
+ * (avoiding YouTube/Invidious unbounded-GET stalls and CORS preflights) with per-chunk
+ * inactivity timeouts, automatic retries, and live byte-level progress callbacks.
  */
 export async function fetchTrackBlobWithProgress(
   trackUrl: string,
   signal: AbortSignal,
-  onProgress?: (loadedBytes: number, totalBytes: number) => void
+  onProgress?: (loadedBytes: number, totalBytes: number) => void,
+  expectedBytes?: number
 ): Promise<Blob> {
-  const res = await fetch(trackUrl, { signal });
-  if (!res.ok) {
-    throw new Error(`Stream fetch failed (HTTP ${res.status})`);
+  let knownTotal =
+    typeof expectedBytes === 'number' && Number.isFinite(expectedBytes) && expectedBytes > 0
+      ? Math.floor(expectedBytes)
+      : 0;
+  if (!knownTotal) {
+    knownTotal = extractClenFromUrl(trackUrl);
   }
 
-  const contentType = res.headers.get('content-type') || 'application/octet-stream';
-  const totalBytes = parseInt(res.headers.get('content-length') || '0', 10) || 0;
-
-  if (!res.body) {
-    const blob = await res.blob();
-    onProgress?.(blob.size, totalBytes || blob.size);
-    return blob;
+  const useQueryRange = trackUrl.includes('videoplayback');
+  if (!useQueryRange) {
+    const chunk = await fetchSingleRangeChunk(trackUrl, signal, (loaded) => {
+      onProgress?.(loaded, knownTotal || loaded);
+    });
+    return new Blob(chunk.parts as BlobPart[], {
+      type: chunk.contentType || 'application/octet-stream',
+    });
   }
 
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let loaded = 0;
+  const allChunks: Uint8Array[] = [];
+  let contentType = 'application/octet-stream';
+  let completedBytes = 0;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      loaded += value.length;
-      onProgress?.(loaded, totalBytes);
+  for (let chunkIndex = 0; chunkIndex < TRACK_MAX_CHUNKS; chunkIndex++) {
+    if (knownTotal > 0 && completedBytes >= knownTotal) break;
+
+    const start = completedBytes;
+    const end =
+      knownTotal > 0
+        ? Math.min(knownTotal - 1, start + TRACK_CHUNK_SIZE - 1)
+        : start + TRACK_CHUNK_SIZE - 1;
+    const chunkUrl = buildRangedTrackUrl(trackUrl, start, end);
+
+    let result: FetchedChunk | null = null;
+    let lastErr: unknown = null;
+
+    for (let attempt = 0; attempt <= TRACK_CHUNK_MAX_RETRIES; attempt++) {
+      if (signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      try {
+        const chunk = await fetchSingleRangeChunk(chunkUrl, signal, (chunkLoaded) => {
+          onProgress?.(completedBytes + chunkLoaded, knownTotal);
+        });
+        const isCleanEof =
+          (chunk.rangeExhausted && completedBytes > 0) ||
+          (chunk.bytes === 0 && knownTotal === 0 && completedBytes > 0);
+        if (chunk.bytes === 0 && !isCleanEof) {
+          throw new Error('Empty stream chunk received');
+        }
+        result = chunk;
+        break;
+      } catch (err) {
+        if (signal.aborted) throw err;
+        lastErr = err;
+        if (attempt < TRACK_CHUNK_MAX_RETRIES) {
+          await sleepWithAbort(500 * (attempt + 1), signal);
+        }
+      }
+    }
+
+    if (!result) {
+      throw lastErr instanceof Error ? lastErr : new Error('Failed to fetch media stream chunk');
+    }
+
+    if (result.contentType && contentType === 'application/octet-stream') {
+      contentType = result.contentType;
+    }
+    if (result.contentRangeTotal > 0 && knownTotal === 0) {
+      knownTotal = result.contentRangeTotal;
+    }
+
+    if (result.rangeExhausted || result.bytes === 0) {
+      break;
+    }
+
+    for (const part of result.parts) {
+      allChunks.push(part);
+    }
+    completedBytes += result.bytes;
+    onProgress?.(completedBytes, knownTotal || completedBytes);
+
+    if (knownTotal === 0 && result.bytes < TRACK_CHUNK_SIZE) {
+      break;
     }
   }
 
-  return new Blob(chunks as BlobPart[], { type: contentType });
+  if (completedBytes === 0) {
+    throw new Error('Stream returned no media bytes');
+  }
+
+  return new Blob(allChunks as BlobPart[], { type: contentType });
 }
