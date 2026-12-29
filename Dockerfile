@@ -1,9 +1,8 @@
 FROM node:20-bookworm-slim
 
-# System dependencies: ffmpeg for merging/transcoding, python3 for yt-dlp, curl for fetching binaries
+# System dependencies: ffmpeg for merging/transcoding, curl + ca-certificates for fetching binaries
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
-    python3 \
     curl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -12,8 +11,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Without it YouTube fails with "Failed to extract any player response".
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 
-# Latest official yt-dlp binary (rebuild the image to pick up extractor fixes)
-RUN curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
+# Standalone official yt-dlp binary (bundles yt-dlp-ejs, curl_cffi, requests, brotli, mutagen).
+# Unlike the pure-Python zipimport 'yt-dlp' asset, yt-dlp_linux includes yt-dlp-ejs for YouTube JS challenges.
+RUN arch="$(uname -m)" \
+    && case "$arch" in \
+         x86_64|amd64) bin="yt-dlp_linux" ;; \
+         aarch64|arm64) bin="yt-dlp_linux_aarch64" ;; \
+         *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${bin}" -o /usr/local/bin/yt-dlp \
     && chmod a+rx /usr/local/bin/yt-dlp \
     && yt-dlp --version && deno --version
 
