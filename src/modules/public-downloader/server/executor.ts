@@ -8,6 +8,10 @@ import { detectPlatform, getPlatformExtractorArgs } from '../platform-registry';
 import { resolveTeraBox } from '../terabox-adapter';
 import { isPrivacyOrLoginError } from '../privacy-detector';
 import { formatSecondsForFilename } from '../time';
+import {
+  fetchYouTubeInfoViaInvidious,
+  stageYouTubeDownloadViaInvidious,
+} from './youtube-downloader';
 
 const PRIVATE_MESSAGE =
   'This video is private or inside a restricted group and cannot be downloaded directly by the server.';
@@ -91,6 +95,35 @@ export function killProcessTree(proc: ChildProcess) {
 
 const YOUTUBE_FALLBACK_PLAYER_CLIENT = 'default,-tv_samsung,web_safari,android_vr';
 const DOWNLOAD_DIR = path.join(os.tmpdir(), 'zeon-media-downloads');
+
+/**
+ * Resolves the Rust bgutil-pot PO-token binary and yt-dlp plugin directory when installed
+ * (bundled in Docker; optional locally). Passed only on YouTube yt-dlp invocations.
+ */
+export function getYouTubePotArgs(): string[] {
+  const potCandidates = [
+    process.env.BGUTIL_POT_PATH,
+    path.join(process.cwd(), 'bin', process.platform === 'win32' ? 'bgutil-pot.exe' : 'bgutil-pot'),
+    '/usr/local/bin/bgutil-pot',
+  ].filter((p): p is string => !!p);
+
+  const potBin = potCandidates.find((p) => fs.existsSync(p));
+  if (!potBin) return [];
+
+  const args: string[] = [];
+  const pluginDirCandidates = [
+    process.env.YT_DLP_PLUGIN_DIR,
+    '/etc/yt-dlp/plugins',
+  ].filter((p): p is string => !!p);
+
+  const pluginDir = pluginDirCandidates.find((p) => fs.existsSync(p));
+  if (pluginDir) {
+    args.push('--plugin-dirs', pluginDir);
+  }
+
+  args.push('--extractor-args', `youtubepot-bgutilcli:cli_path=${potBin}`);
+  return args;
+}
 
 /**
  * Copies YT_DLP_COOKIES_FILE to a per-job writable temp path.
@@ -220,6 +253,7 @@ function runMediaInfoAttempt(
     '--dump-single-json',
     '--skip-download',
     ...getBaseYtDlpArgs(cookies.path),
+    ...(platform.platform === 'youtube' ? getYouTubePotArgs() : []),
     ...getPlatformExtractorArgs(platform.platform, 'video'),
     ...extraArgs,
     '--',
@@ -345,18 +379,11 @@ function runMediaInfoAttempt(
   });
 }
 
-/**
- * Metadata extraction using yt-dlp --dump-single-json --skip-download with a hard timeout.
- * Used by /api/media-info for the preview card and trim validation.
- */
-export async function fetchMediaInfo(url: string, timeoutMs = 30000): Promise<MediaInfoResult> {
-  const detected = detectPlatform(url);
-
-  // Isolated TeraBox handler
-  if (detected.platform === 'terabox') {
-    return resolveTeraBox(url);
-  }
-
+async function fetchMediaInfoViaYtDlp(
+  url: string,
+  detected: ReturnType<typeof detectPlatform>,
+  timeoutMs: number
+): Promise<MediaInfoResult> {
   const deadline = Date.now() + timeoutMs;
   const first = await runMediaInfoAttempt(url, detected, timeoutMs);
 
@@ -378,6 +405,54 @@ export async function fetchMediaInfo(url: string, timeoutMs = 30000): Promise<Me
   }
 
   return first.result;
+}
+
+/**
+ * Metadata extraction with a hard timeout.
+ * - TeraBox: isolated direct-player resolver.
+ * - YouTube: dual-engine pipeline (Invidious API + hardened yt-dlp with bgutil-pot failover)
+ *   so metadata works reliably even from datacenter IPs like Render.
+ * - All other platforms: yt-dlp --dump-single-json --skip-download.
+ */
+export async function fetchMediaInfo(url: string, timeoutMs = 30000): Promise<MediaInfoResult> {
+  const detected = detectPlatform(url);
+
+  // Isolated TeraBox handler
+  if (detected.platform === 'terabox') {
+    return resolveTeraBox(url);
+  }
+
+  if (detected.platform === 'youtube') {
+    const deadline = Date.now() + timeoutMs;
+    const preferYtDlp = Boolean(process.env.YT_DLP_PROXY || process.env.YT_DLP_COOKIES_FILE);
+
+    if (!preferYtDlp) {
+      const invidiousResult = await fetchYouTubeInfoViaInvidious(url, Math.min(timeoutMs, 12000));
+      if (invidiousResult.success || invidiousResult.isPrivateRestricted) {
+        return invidiousResult;
+      }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs >= 4000) {
+        return fetchMediaInfoViaYtDlp(url, detected, remainingMs);
+      }
+      return invidiousResult;
+    }
+
+    const ytDlpResult = await fetchMediaInfoViaYtDlp(url, detected, timeoutMs);
+    if (ytDlpResult.success || ytDlpResult.isPrivateRestricted) {
+      return ytDlpResult;
+    }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs >= 4000) {
+      const fallback = await fetchYouTubeInfoViaInvidious(url, remainingMs);
+      if (fallback.success || fallback.isPrivateRestricted) {
+        return fallback;
+      }
+    }
+    return ytDlpResult;
+  }
+
+  return fetchMediaInfoViaYtDlp(url, detected, timeoutMs);
 }
 
 export interface StagedDownloadResult {
@@ -406,6 +481,7 @@ function runStageDownloadAttempt(
 
   const args: string[] = [
     ...getBaseYtDlpArgs(cookies.path),
+    ...(detected.platform === 'youtube' ? getYouTubePotArgs() : []),
     '-o', path.join(DOWNLOAD_DIR, `${jobId}.%(ext)s`),
     '--print', 'after_move:%(.{title,filepath})j',
   ];
@@ -524,29 +600,13 @@ function runStageDownloadAttempt(
   });
 }
 
-/**
- * Downloads media to an ephemeral file in a single yt-dlp run (title + final path are printed
- * after post-processing, so no separate probe call is needed).
- * - Video: prefers H.264 + AAC in MP4 with faststart.
- * - Audio: true MP3 extraction.
- * - With `trim`: --download-sections + --force-keyframes-at-cuts fetch only the requested slice.
- * Partial files are always removed on failure or abort.
- */
-async function stageDownload(
+async function stageDownloadViaYtDlp(
   url: string,
+  detected: ReturnType<typeof detectPlatform>,
   mode: DownloadMode,
   trim: TrimTimeRange | null,
   options?: { signal?: AbortSignal }
 ): Promise<StagedDownloadResult> {
-  if (options?.signal?.aborted) {
-    throw new Error('Download request was aborted.');
-  }
-
-  const detected = detectPlatform(url);
-  if (detected.platform === 'terabox') {
-    throw new Error('TeraBox links require direct browser session tokens. Please use the Direct Web Player card.');
-  }
-
   try {
     return await runStageDownloadAttempt(url, detected, mode, trim, [], options);
   } catch (err: unknown) {
@@ -570,6 +630,59 @@ async function stageDownload(
     }
     throw err;
   }
+}
+
+/**
+ * Downloads media to an ephemeral file:
+ * - YouTube: dual-engine pipeline (Invidious API + FFmpeg mux/trim/MP3 with automatic ?local=true
+ *   proxy failover, plus hardened yt-dlp + bgutil-pot failover) so downloads work on datacenter IPs.
+ * - Other platforms: single yt-dlp run with H.264+AAC MP4 / MP3 extraction and optional trimming.
+ * Partial files are always removed on failure or abort.
+ */
+async function stageDownload(
+  url: string,
+  mode: DownloadMode,
+  trim: TrimTimeRange | null,
+  options?: { signal?: AbortSignal }
+): Promise<StagedDownloadResult> {
+  if (options?.signal?.aborted) {
+    throw new Error('Download request was aborted.');
+  }
+
+  const detected = detectPlatform(url);
+  if (detected.platform === 'terabox') {
+    throw new Error('TeraBox links require direct browser session tokens. Please use the Direct Web Player card.');
+  }
+
+  if (detected.platform === 'youtube') {
+    const preferYtDlp = Boolean(process.env.YT_DLP_PROXY || process.env.YT_DLP_COOKIES_FILE);
+
+    if (!preferYtDlp) {
+      try {
+        return await stageYouTubeDownloadViaInvidious(url, mode, trim, options);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (options?.signal?.aborted || msg.startsWith('PRIVATE-RESTRICTED')) {
+          throw err;
+        }
+        console.warn(`[youtube] Invidious+FFmpeg failed, falling back to yt-dlp: ${msg}`);
+        return stageDownloadViaYtDlp(url, detected, mode, trim, options);
+      }
+    }
+
+    try {
+      return await stageDownloadViaYtDlp(url, detected, mode, trim, options);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (options?.signal?.aborted || msg.startsWith('PRIVATE-RESTRICTED')) {
+        throw err;
+      }
+      console.warn(`[youtube] yt-dlp failed, falling back to Invidious+FFmpeg: ${msg}`);
+      return stageYouTubeDownloadViaInvidious(url, mode, trim, options);
+    }
+  }
+
+  return stageDownloadViaYtDlp(url, detected, mode, trim, options);
 }
 
 /** Full media download (no trimming). */

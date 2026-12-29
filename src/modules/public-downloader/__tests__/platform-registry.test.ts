@@ -1,5 +1,6 @@
 import { detectPlatform, isValidMediaUrl, getPlatformExtractorArgs } from '../platform-registry';
 import { getBaseYtDlpArgs, isRetryableYouTubeClientError } from '../server/executor';
+import { extractYouTubeVideoId, selectYouTubeStreams } from '../server/youtube-downloader';
 import { isTeraBoxUrl, extractTeraBoxKey, getTeraBoxFallback, resolveTeraBox } from '../terabox-adapter';
 
 function assert(condition: boolean, message: string) {
@@ -138,6 +139,33 @@ async function runTests() {
   assert(isRetryableYouTubeClientError('WARNING: Formats skipped as they are DRM protected'), 'DRM warning is retryable');
   assert(!isRetryableYouTubeClientError('ERROR: [youtube] id: Video unavailable'), 'Video unavailable is not retryable');
   assert(!isRetryableYouTubeClientError('ERROR: [youtube] id: Private video'), 'Private video is not retryable');
+
+  // Rebuilt YouTube video ID extraction & stream selection
+  assert(extractYouTubeVideoId('https://www.youtube.com/watch?v=jNQXAC9IVRw') === 'jNQXAC9IVRw', 'Extract ID from watch URL');
+  assert(extractYouTubeVideoId('https://youtu.be/dQw4w9WgXcQ?t=42') === 'dQw4w9WgXcQ', 'Extract ID from youtu.be URL');
+  assert(extractYouTubeVideoId('https://m.youtube.com/shorts/aqz-KE-bpKQ') === 'aqz-KE-bpKQ', 'Extract ID from Shorts URL');
+  assert(extractYouTubeVideoId('https://music.youtube.com/watch?v=dQw4w9WgXcQ') === 'dQw4w9WgXcQ', 'Extract ID from YouTube Music URL');
+  assert(extractYouTubeVideoId('https://www.youtube-nocookie.com/embed/jNQXAC9IVRw') === 'jNQXAC9IVRw', 'Extract ID from nocookie embed URL');
+  assert(extractYouTubeVideoId('https://www.youtube.com/live/jNQXAC9IVRw') === 'jNQXAC9IVRw', 'Extract ID from live URL');
+  assert(extractYouTubeVideoId('https://vimeo.com/76979871') === null, 'Non-YouTube URL returns null video ID');
+
+  const sampleAdaptive = [
+    { itag: '136', url: 'https://cdn.example/720.mp4', type: 'video/mp4; codecs="avc1.4D401F"', qualityLabel: '720p', bitrate: '1058310' },
+    { itag: '137', url: 'https://cdn.example/1080.mp4', type: 'video/mp4; codecs="avc1.640028"', qualityLabel: '1080p', bitrate: '4334157' },
+    { itag: '401', url: 'https://cdn.example/2160.mp4', type: 'video/mp4; codecs="av01.0.12M.08"', qualityLabel: '2160p', bitrate: '17400774' },
+    { itag: '139', url: 'https://cdn.example/49k.m4a', type: 'audio/mp4; codecs="mp4a.40.5"', bitrate: '50152' },
+    { itag: '140', url: 'https://cdn.example/128k.m4a', type: 'audio/mp4; codecs="mp4a.40.2"', bitrate: '130677' },
+    { itag: '251', url: 'https://cdn.example/opus.webm', type: 'audio/webm; codecs="opus"', bitrate: '136544' },
+  ];
+  const videoSel = selectYouTubeStreams(sampleAdaptive, [], 'video');
+  assert(videoSel?.kind === 'mux' && videoSel.videoUrl === 'https://cdn.example/1080.mp4' && videoSel.audioUrl === 'https://cdn.example/128k.m4a', 'Video selector picks 1080p H.264 + highest AAC M4A');
+  assert(videoSel?.videoNeedsTranscode === false && videoSel?.audioNeedsTranscode === false, 'H.264 + AAC requires zero transcode');
+
+  const audioSel = selectYouTubeStreams(sampleAdaptive, [], 'audio');
+  assert(audioSel?.kind === 'audio' && audioSel.audioUrl === 'https://cdn.example/128k.m4a', 'Audio selector picks highest-bitrate M4A');
+
+  const progressiveSel = selectYouTubeStreams([], [{ itag: '18', url: 'https://cdn.example/360.mp4', type: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', qualityLabel: '360p', bitrate: '500000' }], 'video');
+  assert(progressiveSel?.kind === 'single' && progressiveSel.videoUrl === 'https://cdn.example/360.mp4', 'Progressive MP4 fallback works when adaptiveFormats is empty');
 
   // 12. URL validation at the API trust boundary (yt-dlp option injection + SSRF)
   console.log('12. Testing URL validation guards...');

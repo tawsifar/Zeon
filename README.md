@@ -80,6 +80,7 @@ All are optional. See [`.env.example`](.env.example).
 | `YT_DLP_COOKIES_FILE` | Netscape cookies file passed to `yt-dlp` (copied to a writable temp file per job so read-only mounts like `/etc/secrets/` work). Fixes YouTube's *"confirm you're not a bot"* wall on datacenter IPs. |
 | `YT_DLP_PROXY` | Proxy URL used for YouTube only. Required on hosts whose IP YouTube blocks (HTTP 429/403), such as Render's free tier; a residential proxy works best. |
 | `YT_DLP_YOUTUBE_PLAYER_CLIENT` | Optional `youtube:player_client` override for `yt-dlp`. Leave unset to use `yt-dlp`'s built-in default clients with automatic fallback. |
+| `INVIDIOUS_INSTANCES` | Optional comma-separated Invidious API base URLs prioritized for YouTube extraction (auto-discovered by default). |
 | `MAX_CONCURRENT_DOWNLOADS` | Parallel download jobs before the API returns `429` (default `3`) |
 | `KEEP_ALIVE_URL` | Public URL the server pings to stay awake (Render sets `RENDER_EXTERNAL_URL` automatically) |
 
